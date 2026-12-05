@@ -15,8 +15,17 @@ export interface SmsDispatchPayload {
   senderId?: string;
 }
 
+export type SmsDeliveryStatus =
+  | 'accepted'
+  | 'rejected'
+  | 'http_error'
+  | 'timeout_uncertain'
+  | 'config_error'
+  | 'validation_error';
+
 export interface SmsDispatchResult {
   success: boolean;
+  status: SmsDeliveryStatus;
   messageId?: string;
   provider: string;
   error?: string;
@@ -48,10 +57,13 @@ export function isValidSriLankanMobile(phone: string): boolean {
   return /^\+947[01245678]\d{7}$/.test(normalized);
 }
 
+const NOTIFYLK_SEND_URL = 'https://app.notify.lk/api/v1/send';
+const SMS_REQUEST_TIMEOUT_MS = 10000;
+
 /**
- * Dispatches an SMS verification message via configured gateway.
- * In development / test environments without active gateway credentials,
- * it safely logs the dispatch without failing or leaking secrets.
+ * Dispatches an SMS verification message via the Notify.lk SMS API v1.
+ * Fails closed when server-side gateway credentials are not configured and
+ * distinguishes definitive rejections/HTTP errors from uncertain timeouts.
  */
 export async function sendSmsNotification(payload: SmsDispatchPayload): Promise<SmsDispatchResult> {
   const normalizedPhone = normalizeSriLankanPhone(payload.recipientPhone);
@@ -59,65 +71,93 @@ export async function sendSmsNotification(payload: SmsDispatchPayload): Promise<
   if (!isValidSriLankanMobile(normalizedPhone)) {
     return {
       success: false,
+      status: 'validation_error',
       provider: 'none',
       error: 'Invalid Sri Lankan mobile phone number format.',
     };
   }
 
-  const apiKey = process.env.SMS_GATEWAY_API_KEY;
-  const apiUserId = process.env.SMS_GATEWAY_USER_ID;
-  const senderId = payload.senderId || process.env.SMS_SENDER_ID || 'Courtly';
+  const apiKey = process.env.SMS_GATEWAY_API_KEY?.trim();
+  const apiUserId = process.env.SMS_GATEWAY_USER_ID?.trim();
+  const senderId = payload.senderId || process.env.SMS_SENDER_ID?.trim() || 'Courtly';
 
-  // If live gateway credentials are configured in server environment
-  if (apiKey && apiUserId) {
-    try {
-      const response = await fetch('https://api.notifylk.com/api/v1/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          user_id: apiUserId,
-          api_key: apiKey,
-          sender_id: senderId,
-          to: normalizedPhone.replace('+', ''),
-          message: payload.message,
-        }),
-      });
+  if (!apiKey || !apiUserId) {
+    return {
+      success: false,
+      status: 'config_error',
+      provider: 'notifylk',
+      error: 'SMS gateway is not configured on the server (missing SMS_GATEWAY_API_KEY or SMS_GATEWAY_USER_ID).',
+    };
+  }
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        return {
-          success: false,
-          provider: 'notifylk',
-          error: `SMS Gateway Error (${response.status}): ${errorText}`,
-        };
-      }
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), SMS_REQUEST_TIMEOUT_MS);
 
-      const data = await response.json();
-      return {
-        success: true,
-        messageId: data.data?.message_id,
-        provider: 'notifylk',
-      };
-    } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : 'Network error dispatching SMS';
+  try {
+    const notifyRecipient = normalizedPhone.replace(/^\+/, '');
+    const formParams = new URLSearchParams({
+      user_id: apiUserId,
+      api_key: apiKey,
+      sender_id: senderId,
+      to: notifyRecipient,
+      message: payload.message,
+    });
+
+    const response = await fetch(NOTIFYLK_SEND_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: formParams.toString(),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
       return {
         success: false,
+        status: 'http_error',
         provider: 'notifylk',
-        error: errorMessage,
+        error: `SMS gateway returned HTTP ${response.status}.`,
       };
     }
-  }
 
-  // Development / Staging fallback: log dispatch to server console without leaking secrets
-  if (process.env.NODE_ENV !== 'production') {
-    console.info(`[SMS Dispatch Simulation] To: ${normalizedPhone} | Sender: ${senderId} | Length: ${payload.message.length} chars`);
-  }
+    const responseJson = (await response.json().catch(() => null)) as {
+      status?: unknown;
+      data?: unknown;
+      message?: unknown;
+    } | null;
 
-  return {
-    success: true,
-    messageId: `sim-${Date.now()}`,
-    provider: 'development-simulation',
-  };
+    if (
+      !responseJson ||
+      typeof responseJson !== 'object' ||
+      responseJson.status !== 'success' ||
+      responseJson.data !== 'Sent'
+    ) {
+      const providerMessage =
+        typeof responseJson?.message === 'string' && responseJson.message.trim()
+          ? responseJson.message.trim()
+          : 'SMS gateway rejected the dispatch request.';
+      return {
+        success: false,
+        status: 'rejected',
+        provider: 'notifylk',
+        error: providerMessage,
+      };
+    }
+
+    return {
+      success: true,
+      status: 'accepted',
+      provider: 'notifylk',
+    };
+  } catch {
+    return {
+      success: false,
+      status: 'timeout_uncertain',
+      provider: 'notifylk',
+      error: 'SMS gateway request timed out or encountered a network error.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }

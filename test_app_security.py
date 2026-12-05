@@ -225,6 +225,77 @@ def test_application_security() -> None:
     else:
         errors.append("Check 18 FAILED: Public catalogue missing pricing_rules scoping or empty-facility guard.")
 
+    # 19. Concurrent OTP Issuance Protection, Canonical Phone Normalization & Rejection Sampling
+    otp_mig = Path("COURTLY_OTP_SMS_BRIDGE_MIGRATION.sql").read_text(encoding="utf-8")
+    if (
+        "fn_normalize_sl_phone(p_phone)" in otp_mig
+        and "pg_advisory_xact_lock(hashtext('courtly_guest_otp:' || v_clean_phone))" in otp_mig
+        and "EXIT WHEN v_random_int < 2147400000" in otp_mig
+        and otp_mig.index("fn_normalize_sl_phone(p_phone)") < otp_mig.index("pg_advisory_xact_lock")
+        and otp_mig.index("pg_advisory_xact_lock") < otp_mig.index("INTERVAL '60 seconds'")
+        and otp_mig.count("public.fn_normalize_sl_phone(") >= 3
+    ):
+        tests_passed += 1
+        print("✔ Check 19: OTP bridge migration canonicalizes phone formats across OTP/booking and enforces advisory lock + rejection sampling.")
+    else:
+        errors.append("Check 19 FAILED: OTP bridge migration missing canonical phone normalization, advisory lock ordering, or rejection sampling.")
+
+    # 20. Service-Role-Only OTP Bridge & Invalidation Grants
+    if (
+        "REVOKE ALL ON FUNCTION public.fn_issue_guest_otp_internal(TEXT) FROM PUBLIC, anon, authenticated, service_role;" in otp_mig
+        and "GRANT EXECUTE ON FUNCTION public.issue_guest_booking_otp_for_sms(TEXT) TO service_role;" in otp_mig
+        and "GRANT EXECUTE ON FUNCTION public.invalidate_guest_otp_session(UUID) TO service_role;" in otp_mig
+        and otp_mig.count("COALESCE(auth.role(), '') != 'service_role'") >= 2
+    ):
+        tests_passed += 1
+        print("✔ Check 20: Privileged OTP SMS bridge and invalidation RPCs are strictly restricted to service_role.")
+    else:
+        errors.append("Check 20 FAILED: Privileged OTP RPC grants or service_role checks incomplete.")
+
+    # 21. Targeted OTP Cleanup on Definitive SMS Failure (Preserved on Timeout)
+    bookings_ts = Path("lib/supabase/bookings.ts").read_text(encoding="utf-8")
+    if (
+        "invalidate_guest_otp_session" in bookings_ts
+        and "smsResult.status === 'rejected'" in bookings_ts
+        and "smsResult.status === 'http_error'" in bookings_ts
+        and "timeout_uncertain" in sms_ts
+        and "p_session_id: payload.session_id" in bookings_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 21: Definitive Notify.lk failures invalidate exact OTP session while timeouts preserve delivery window.")
+    else:
+        errors.append("Check 21 FAILED: OTP delivery cleanup or timeout preservation logic incomplete.")
+
+    # 22. Notify.lk Contract, Recipient Format (947XXXXXXXX) & Fail-Closed Configuration
+    if (
+        "https://app.notify.lk/api/v1/send" in sms_ts
+        and "application/x-www-form-urlencoded" in sms_ts
+        and "normalizedPhone.replace(/^\\+/, '')" in sms_ts
+        and "responseJson.status !== 'success'" in sms_ts
+        and "responseJson.data !== 'Sent'" in sms_ts
+        and "AbortController" in sms_ts
+        and "development-simulation" not in sms_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 22: Notify.lk SMS sender uses 947XXXXXXXX recipient format, top-level status/Sent check, timeout, and fail-closed config.")
+    else:
+        errors.append("Check 22 FAILED: Notify.lk SMS sender contract, recipient format, or response parsing check failed.")
+
+    # 23. No OTP Leakage in OTP API Routes or Booking Service
+    otp_req_route = Path("app/api/bookings/otp/request/route.ts").read_text(encoding="utf-8")
+    otp_verify_route = Path("app/api/bookings/otp/verify/route.ts").read_text(encoding="utf-8")
+    if (
+        "otp_code" not in otp_req_route
+        and "session_id" not in otp_req_route
+        and "console.log" not in otp_req_route
+        and "console.log" not in otp_verify_route
+        and "console.log" not in bookings_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 23: OTP API routes and booking service do not expose or log OTP codes or session IDs.")
+    else:
+        errors.append("Check 23 FAILED: Potential OTP or session ID leakage detected in OTP routes or service.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")
