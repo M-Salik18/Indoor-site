@@ -102,6 +102,7 @@ interface DemoContextType {
   
   // Reset demo
   resetToDefaults: () => void;
+  isHydrated: boolean;
 }
 
 const DemoContext = createContext<DemoContextType | undefined>(undefined);
@@ -127,25 +128,24 @@ export function DemoProvider({ children }: { children: ReactNode }) {
   const [bookingModalFacilityId, setBookingModalFacilityId] = useState<string | null>(null);
   const [bookingModalIsAdmin, setBookingModalIsAdmin] = useState(false);
 
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('courtly_theme') as 'dark' | 'light' | null;
+        if (saved === 'light' || saved === 'dark') return saved;
+      } catch {}
+    }
+    return 'dark';
+  });
 
   // Load from localStorage on mount
   useEffect(() => {
     try {
-      const savedTheme = localStorage.getItem('courtly_theme') as 'dark' | 'light' | null;
-      if (savedTheme === 'light' || savedTheme === 'dark') {
-        setTheme(savedTheme);
-        if (typeof document !== 'undefined') {
-          document.documentElement.classList.remove('dark', 'light');
-          document.documentElement.classList.add(savedTheme);
-          document.documentElement.style.colorScheme = savedTheme;
-        }
-      } else {
-        if (typeof document !== 'undefined') {
-          document.documentElement.classList.remove('light');
-          document.documentElement.classList.add('dark');
-          document.documentElement.style.colorScheme = 'dark';
-        }
+      const currentTheme = typeof localStorage !== 'undefined' ? (localStorage.getItem('courtly_theme') as 'dark' | 'light' | null) || 'dark' : 'dark';
+      if (typeof document !== 'undefined') {
+        document.documentElement.classList.remove('dark', 'light');
+        document.documentElement.classList.add(currentTheme);
+        document.documentElement.style.colorScheme = currentTheme;
       }
 
       const savedVenues = localStorage.getItem(`${STORAGE_KEY_PREFIX}venues`);
@@ -936,6 +936,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
         openBookingModal,
         closeBookingModal,
         resetToDefaults,
+        isHydrated,
       }}
     >
       {children}
