@@ -1,10 +1,8 @@
 -- ============================================================================
 -- COURTLY PLATFORM — EXECUTABLE SQL VERIFICATION TEST SUITE
--- Target: PostgreSQL 15+ / Supabase Staging Environment
+-- Target: PostgreSQL 15+ / Supabase SQL Editor & Staging Environment
 -- Safety: Enclosed in BEGIN ... ROLLBACK to prevent permanent database pollution
 -- ============================================================================
-
-\set ON_ERROR_STOP on
 
 BEGIN;
 
@@ -97,27 +95,73 @@ BEGIN
     RETURNING id INTO v_sub_id;
 
     -- ------------------------------------------------------------------------
-    -- TEST 04: Profile trigger privilege escalation defense
+    -- TEST 04: Profile trigger & column-grant privilege escalation defense
     -- ------------------------------------------------------------------------
     RAISE NOTICE '[TEST 04] Testing profile role escalation protection...';
-    INSERT INTO public.profiles (id, full_name, role, venue_id)
-    VALUES (v_customer_id, 'Test Customer', 'customer', NULL);
+    BEGIN
+        INSERT INTO auth.users (id, email, raw_user_meta_data)
+        VALUES (v_customer_id, 'customer@courtly.lk', '{"full_name": "Test Customer"}'::jsonb);
+    EXCEPTION WHEN undefined_table THEN
+        INSERT INTO public.profiles (id, full_name, role, venue_id)
+        VALUES (v_customer_id, 'Test Customer', 'customer', NULL);
+    END;
 
+    -- Layer 1: Verify column-level GRANT blocks authenticated user from updating role
     v_err_caught := FALSE;
     BEGIN
+        EXECUTE 'SET LOCAL ROLE authenticated';
+        PERFORM set_config('request.jwt.claim.sub', v_customer_id::text, true);
+        PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', v_customer_id, 'role', 'authenticated')::text, true);
+
+        UPDATE public.profiles
+        SET role = 'super_admin'
+        WHERE id = v_customer_id;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+        v_err_caught := TRUE;
+    END;
+    EXECUTE 'RESET ROLE';
+    ASSERT v_err_caught = TRUE, 'TEST 04a FAILED: Column-level privilege did not block role update!';
+
+    -- Layer 2: Temporarily grant role update inside this ROLLBACK-only transaction
+    -- so the UPDATE reaches trg_protect_profile_roles and verifies the trigger itself
+    EXECUTE 'GRANT UPDATE (role) ON public.profiles TO authenticated';
+    v_err_caught := FALSE;
+    BEGIN
+        EXECUTE 'SET LOCAL ROLE authenticated';
+        PERFORM set_config('request.jwt.claim.sub', v_customer_id::text, true);
+        PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+        PERFORM set_config('request.jwt.claims', json_build_object('sub', v_customer_id, 'role', 'authenticated')::text, true);
+
         UPDATE public.profiles
         SET role = 'super_admin'
         WHERE id = v_customer_id;
     EXCEPTION WHEN OTHERS THEN
-        v_err_caught := TRUE;
+        IF SQLERRM LIKE '%Access Denied: Only Super Administrators or trusted service role can alter roles or venue bindings.%' THEN
+            v_err_caught := TRUE;
+        ELSE
+            RAISE;
+        END IF;
     END;
-    ASSERT v_err_caught = TRUE, 'TEST 04 FAILED: Customer was able to escalate role directly!';
-    RAISE NOTICE '  --> PASSED: Role privilege escalation prevented by trigger.';
+    EXECUTE 'RESET ROLE';
+    EXECUTE 'REVOKE UPDATE (role) ON public.profiles FROM authenticated';
+
+    ASSERT v_err_caught = TRUE, 'TEST 04b FAILED: fn_protect_profile_roles trigger did not block role escalation!';
+    ASSERT (SELECT role FROM public.profiles WHERE id = v_customer_id) = 'customer',
+        'TEST 04 FAILED: Customer profile role was modified!';
+    RAISE NOTICE '  --> PASSED: Role privilege escalation prevented by both column GRANT and trigger.';
 
     -- ------------------------------------------------------------------------
     -- TEST 05: Super-admin provisioning of venue admin
     -- ------------------------------------------------------------------------
     RAISE NOTICE '[TEST 05] Testing venue admin provisioning...';
+    BEGIN
+        INSERT INTO auth.users (id, email, raw_user_meta_data)
+        VALUES (v_venue_admin_id, 'venueadmin@courtly.lk', '{"full_name": "Arena Manager"}'::jsonb);
+    EXCEPTION WHEN undefined_table THEN
+        NULL;
+    END;
+
     PERFORM set_config('request.jwt.claim.sub', v_super_admin_id::text, true);
     PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
 

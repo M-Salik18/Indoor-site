@@ -246,6 +246,27 @@ def run_static_sql_analysis() -> None:
         tests_passed += 1
         print(f"✔ Check 19: All {len(blocks)} functions have balanced IF/END IF and LOOP/END LOOP blocks.")
 
+    # 20. No SECURITY DEFINER function may authorize via current_user, and fn_protect_profile_roles must be SECURITY INVOKER
+    secdef_cu_violations = []
+    for func_block in blocks:
+        fname = re.match(r"([a-zA-Z0-9_]+)", func_block).group(1)
+        lang_idx = func_block.lower().find("language")
+        tail = func_block[lang_idx:func_block.find(";", lang_idx)].lower() if lang_idx != -1 else ""
+        if fname == "fn_protect_profile_roles" and "security invoker" not in tail:
+            secdef_cu_violations.append("fn_protect_profile_roles (must be SECURITY INVOKER)")
+        if "security definer" in tail:
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", func_block, re.DOTALL | re.I)
+            if body_m:
+                body_no_comments = re.sub(r"--.*", "", body_m.group(1))
+                if re.search(r"\bcurrent_user\b", body_no_comments, re.I):
+                    secdef_cu_violations.append(f"{fname} (uses current_user inside SECURITY DEFINER)")
+
+    if secdef_cu_violations:
+        errors.append(f"Check 20 FAILED: SECURITY DEFINER current_user / invoker violations: {secdef_cu_violations}")
+    else:
+        tests_passed += 1
+        print("✔ Check 20: fn_protect_profile_roles is SECURITY INVOKER and zero SECURITY DEFINER functions use current_user.")
+
     print("=================================================================")
     print(f"AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")

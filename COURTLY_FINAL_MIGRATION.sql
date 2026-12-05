@@ -396,7 +396,7 @@ BEGIN
     NEW.updated_at = NOW();
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DROP TRIGGER IF EXISTS trg_venues_updated_at ON public.venues;
 CREATE TRIGGER trg_venues_updated_at BEFORE UPDATE ON public.venues FOR EACH ROW EXECUTE FUNCTION public.fn_handle_updated_at();
@@ -437,7 +437,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DROP TRIGGER IF EXISTS trg_compute_pricing_minutes ON public.pricing_rules;
 CREATE TRIGGER trg_compute_pricing_minutes
@@ -471,7 +471,7 @@ BEGIN
     NEW.slot_range := TSTZRANGE(v_start_ts, v_end_ts, '[)');
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DROP TRIGGER IF EXISTS trg_compute_booking_slot_range ON public.bookings;
 CREATE TRIGGER trg_compute_booking_slot_range
@@ -532,7 +532,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DROP TRIGGER IF EXISTS trg_cascade_facility_buffer_change ON public.facilities;
 CREATE TRIGGER trg_cascade_facility_buffer_change
@@ -586,7 +586,7 @@ BEGIN
 
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DROP TRIGGER IF EXISTS trg_protect_profile_roles ON public.profiles;
 CREATE TRIGGER trg_protect_profile_roles
@@ -608,7 +608,7 @@ BEGIN
     ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
 
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'auth' AND tablename = 'users') THEN
@@ -1259,8 +1259,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1394,8 +1395,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1496,8 +1498,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1578,8 +1581,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1657,7 +1661,8 @@ BEGIN
         FROM public.profiles WHERE id = v_caller_id;
     END IF;
 
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1712,8 +1717,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -1765,8 +1771,9 @@ BEGIN
     END IF;
 
     SELECT role, venue_id INTO v_caller_role, v_caller_venue FROM public.profiles WHERE id = auth.uid();
-    
-    IF current_user IN ('postgres', 'supabase_admin') OR auth.role() = 'service_role' THEN
+
+    -- Do not check current_user here: inside SECURITY DEFINER, current_user is the function owner ('postgres').
+    IF auth.role() = 'service_role' THEN
         v_is_authorized := TRUE;
     ELSIF v_caller_role = 'super_admin' THEN
         v_is_authorized := TRUE;
@@ -2226,14 +2233,14 @@ GRANT EXECUTE ON FUNCTION public.is_super_admin() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.get_auth_venue_id() TO anon, authenticated;
 
 -- E. Authenticated User & Admin Grants
-GRANT EXECUTE ON FUNCTION public.cancel_booking(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.cancel_booking(UUID, TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.create_admin_booking(UUID, TEXT, TEXT, TEXT, DATE, TIME, TIME, TEXT, NUMERIC, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.create_permanent_booking_series(UUID, TEXT, TEXT, TEXT, INTEGER, TIME, TIME, DATE, DATE, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.materialize_permanent_occurrences(UUID, INTEGER) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.release_permanent_booking_occurrence(UUID, DATE, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.unrelease_permanent_booking_occurrence(UUID, DATE) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_update_booking_status(UUID, booking_status, TEXT) TO authenticated;
-GRANT EXECUTE ON FUNCTION public.admin_collect_booking_payment(UUID, TEXT) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.create_permanent_booking_series(UUID, TEXT, TEXT, TEXT, INTEGER, TIME, TIME, DATE, DATE, TEXT) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.materialize_permanent_occurrences(UUID, INTEGER) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.release_permanent_booking_occurrence(UUID, DATE, TEXT) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.unrelease_permanent_booking_occurrence(UUID, DATE) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.admin_update_booking_status(UUID, booking_status, TEXT) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.admin_collect_booking_payment(UUID, TEXT) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.provision_venue_admin_account(UUID, UUID, TEXT, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.superadmin_record_subscription_payment(UUID, NUMERIC, TEXT, TEXT, DATE, DATE, TEXT) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.superadmin_verify_subscription_payment(UUID, subscription_payment_status, TEXT) TO authenticated;
