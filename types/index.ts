@@ -161,6 +161,8 @@ export interface ReleasedOccurrence {
   reason?: string;
 }
 
+export type PermanentBookingRelease = ReleasedOccurrence;
+
 export interface PermanentBooking {
   id: string;
   bookingRef: string; // e.g. PERM-89102
@@ -200,4 +202,25 @@ export interface OccurrenceView {
   isPast: boolean;
   releasedInfo?: ReleasedOccurrence;
   replacementBooking?: DemoBooking;
+}
+
+
+export interface AuditLogEntry {
+  id: string;
+  actorId?: string;
+  actorRole: string;
+  action: string;
+  targetEntity: string;
+  targetId?: string;
+  venueId?: string;
+  details: Record<string, unknown>;
+  ipAddress?: string;
+  createdAt: string;
+}
+
+export interface GuestOtpVerificationSession {
+  phone: string;
+  isVerified: boolean;
+  verificationToken?: string;
+  expiresAt: string;
 }

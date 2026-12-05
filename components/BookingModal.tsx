@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useDemo } from '@/context/DemoContext';
+import { DemoBooking } from '@/types';
 import { 
   X, 
   ChevronRight, 
@@ -58,7 +59,7 @@ export default function BookingModal() {
   const DEMO_OTP = '8492';
 
   // Created booking result for step 7
-  const [createdBooking, setCreatedBooking] = useState<any>(null);
+  const [createdBooking, setCreatedBooking] = useState<DemoBooking | null>(null);
 
   // Date options state for step 3
   const [dateOptions, setDateOptions] = useState<{ dateStr: string; dayName: string; dayNum: string }[]>([]);

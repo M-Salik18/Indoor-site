@@ -73,10 +73,7 @@ export default function VenueAdminView() {
   }, [bookings, activeVenueId]);
 
   // Today's date string (deterministic for prerender)
-  const [todayStr, setTodayStr] = useState('2026-10-11');
-  React.useEffect(() => {
-    setTodayStr(new Date().toISOString().split('T')[0]);
-  }, []);
+  const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
 
   // Calculated metrics
   const todayBookings = venueBookings.filter(b => b.date === todayStr);
@@ -201,19 +198,19 @@ export default function VenueAdminView() {
 
         {/* Navigation Tabs Bar */}
         <div className="flex items-center gap-1.5 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto">
-          {[
-            { id: 'overview', label: 'Dashboard Overview', icon: Calendar },
-            { id: 'bookings', label: `Manage Bookings (${venueBookings.length})`, icon: Clock },
-            { id: 'pricing', label: 'Hourly Pricing Engine', icon: DollarSign },
-            { id: 'facilities', label: `Facilities (${venueFacilities.length})`, icon: Layers },
-            { id: 'settings', label: 'Venue Settings', icon: Settings },
-          ].map((tab) => {
+          {([
+            { id: 'overview' as const, label: 'Dashboard Overview', icon: Calendar },
+            { id: 'bookings' as const, label: `Manage Bookings (${venueBookings.length})`, icon: Clock },
+            { id: 'pricing' as const, label: 'Hourly Pricing Engine', icon: DollarSign },
+            { id: 'facilities' as const, label: `Facilities (${venueFacilities.length})`, icon: Layers },
+            { id: 'settings' as const, label: 'Venue Settings', icon: Settings },
+          ]).map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
+                onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all ${isActive
                     ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
