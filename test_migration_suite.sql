@@ -373,7 +373,7 @@ BEGIN
         'Bank Transfer',
         'BOC-SLIP-984210',
         CURRENT_DATE,
-        CURRENT_DATE + INTERVAL '30 days',
+        CURRENT_DATE + 30,
         'November 2026 Monthly Subscription'
     );
     ASSERT (v_res->>'payment_ref') LIKE 'SUB-PAY-%', 'TEST 14 FAILED: Subscription payment reference format invalid.';
@@ -420,7 +420,6 @@ BEGIN
     RAISE NOTICE '  --> PASSED: Public slot availability engine operates correctly.';
 
     RAISE NOTICE '=======================================================';
-    RAISE NOTICE 'ALL 14 CORE INTEGRITY AND SECURITY VERIFICATIONS PASSED';
     RAISE NOTICE 'ALL 16 CORE INTEGRITY AND SECURITY VERIFICATIONS PASSED';
     RAISE NOTICE '=======================================================';
 END $$;

@@ -532,7 +532,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DROP TRIGGER IF EXISTS trg_cascade_facility_buffer_change ON public.facilities;
 CREATE TRIGGER trg_cascade_facility_buffer_change
@@ -608,7 +608,7 @@ BEGIN
     ON CONFLICT (id) DO NOTHING;
     RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY INVOKER SET search_path = public, pg_temp; -- SECURITY INVOKER so current_user reflects actual caller
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
 
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'auth' AND tablename = 'users') THEN
@@ -863,7 +863,7 @@ BEGIN
         o_final_price := o_calc_price;
     END IF;
 END;
-$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp;
+$$ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = public, pg_temp;
 
 -- Function 2: Request Guest Booking OTP (Cryptographic Random Generation, Zero Shortcuts)
 CREATE OR REPLACE FUNCTION public.request_guest_booking_otp(
@@ -1101,7 +1101,7 @@ BEGIN
         customer_id
     ) VALUES (
         v_ref,
-        v_val.o_ven.id,
+        (v_val.o_ven).id,
         p_facility_id,
         'casual',
         TRIM(p_customer_name),
@@ -1121,7 +1121,7 @@ BEGIN
         auth.uid()
     ) RETURNING * INTO v_new_booking;
 
-    PERFORM public.fn_record_audit_log('CREATE_GUEST_BOOKING', 'bookings', v_new_booking.id, v_val.o_ven.id, jsonb_build_object('booking_ref', v_ref));
+    PERFORM public.fn_record_audit_log('CREATE_GUEST_BOOKING', 'bookings', v_new_booking.id, (v_val.o_ven).id, jsonb_build_object('booking_ref', v_ref));
 
     RETURN to_jsonb(v_new_booking);
 END;
@@ -1162,7 +1162,7 @@ BEGIN
         p_booking_date, p_start_time, p_end_time, p_custom_price
     );
 
-    IF v_caller_role = 'venue_admin' AND (v_caller_venue IS NULL OR v_caller_venue != v_val.o_ven.id) THEN
+    IF v_caller_role = 'venue_admin' AND (v_caller_venue IS NULL OR v_caller_venue != (v_val.o_ven).id) THEN
         RAISE EXCEPTION 'Tenant Violation: Venue Admins can only create reservations within their own venue.';
     END IF;
 
@@ -1198,7 +1198,7 @@ BEGIN
         booked_by_profile_id
     ) VALUES (
         v_ref,
-        v_val.o_ven.id,
+        (v_val.o_ven).id,
         p_facility_id,
         'casual',
         TRIM(p_customer_name),
@@ -1218,7 +1218,7 @@ BEGIN
         auth.uid()
     ) RETURNING * INTO v_new_booking;
 
-    PERFORM public.fn_record_audit_log('CREATE_ADMIN_BOOKING', 'bookings', v_new_booking.id, v_val.o_ven.id, jsonb_build_object('booking_ref', v_ref, 'booking_source', p_booking_source));
+    PERFORM public.fn_record_audit_log('CREATE_ADMIN_BOOKING', 'bookings', v_new_booking.id, (v_val.o_ven).id, jsonb_build_object('booking_ref', v_ref, 'booking_source', p_booking_source));
 
     RETURN to_jsonb(v_new_booking);
 END;
@@ -1936,7 +1936,6 @@ BEGIN
     IF p_identifier ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
         v_user_id := p_identifier::UUID;
     ELSE
-        SELECT id INTO v_user_id FROM auth.users WHERE LOWER(email) = LOWER(TRIM(p_identifier));
         BEGIN
             SELECT id INTO v_user_id FROM auth.users WHERE LOWER(email) = LOWER(TRIM(p_identifier));
         EXCEPTION WHEN undefined_table THEN
