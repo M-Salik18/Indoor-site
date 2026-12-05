@@ -1,18 +1,17 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { useDemo } from '@/context/DemoContext';
+import { DEFAULT_VENUE_HERO_IMAGE } from '@/lib/supabase/mappers';
 import { Venue } from '@/types';
-import { 
-  MapPin, 
-  Phone, 
-  Star, 
-  ChevronRight, 
-  Clock, 
-  Sparkles,
-  Zap
+import {
+  MapPin,
+  Phone,
+  Star,
+  Clock,
+  Zap,
+  Info,
 } from 'lucide-react';
 
 interface VenueCardProps {
@@ -20,7 +19,9 @@ interface VenueCardProps {
 }
 
 export default function VenueCard({ venue }: VenueCardProps) {
-  const { openBookingModal } = useDemo();
+  const [bookingNotice, setBookingNotice] = useState(false);
+  const imageSrc = venue.heroImage?.trim() || DEFAULT_VENUE_HERO_IMAGE;
+  const venueHref = `/venues/${venue.slug || venue.id}`;
 
   return (
     <div className="group rounded-2xl bg-slate-900 border border-slate-800 hover:border-emerald-500/40 overflow-hidden shadow-xl hover:shadow-2xl hover:shadow-emerald-500/10 transition-all duration-300 flex flex-col justify-between">
@@ -29,7 +30,7 @@ export default function VenueCard({ venue }: VenueCardProps) {
       <div>
         <div className="relative h-48 sm:h-52 w-full overflow-hidden bg-slate-950">
           <Image
-            src={venue.heroImage}
+            src={imageSrc}
             alt={venue.name}
             fill
             sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
@@ -49,14 +50,6 @@ export default function VenueCard({ venue }: VenueCardProps) {
             <span>{venue.rating}</span>
             <span className="text-[10px] text-slate-400 font-normal">({venue.reviewCount})</span>
           </div>
-
-          {/* Special Flagship Badge for AXION */}
-          {venue.id === 'venue-axion' && (
-            <div className="absolute bottom-3 left-3 bg-emerald-500/90 backdrop-blur-md text-slate-950 px-2 py-0.5 rounded font-black text-[10px] uppercase tracking-wider flex items-center gap-1">
-              <Sparkles className="w-3 h-3" />
-              Pilot Partner Venue
-            </div>
-          )}
         </div>
 
         {/* Content Body */}
@@ -64,7 +57,7 @@ export default function VenueCard({ venue }: VenueCardProps) {
           
           <div>
             <Link 
-              href={`/venues/${venue.slug}`}
+              href={venueHref}
               className="text-lg font-bold text-white group-hover:text-emerald-400 transition-colors line-clamp-1"
             >
               {venue.name}
@@ -121,20 +114,34 @@ export default function VenueCard({ venue }: VenueCardProps) {
 
         <div className="flex items-center gap-2">
           <Link
-            href={`/venues/${venue.slug}`}
+            href={venueHref}
             className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors"
           >
             Details
           </Link>
           <button
-            onClick={() => openBookingModal(venue.id)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1"
+            type="button"
+            onClick={() => setBookingNotice((prev) => !prev)}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1 cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5 fill-slate-950" />
             <span>Book</span>
           </button>
         </div>
       </div>
+
+      {bookingNotice && (
+        <div className="mx-4 mb-4 sm:mx-5 sm:mb-5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 flex items-start gap-2">
+          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+          <span>
+            Live online booking is being connected in the next phase. View{' '}
+            <Link href={venueHref} className="underline font-semibold text-white hover:text-emerald-300">
+              venue details
+            </Link>{' '}
+            or call {venue.phone} to reserve.
+          </span>
+        </div>
+      )}
 
     </div>
   );

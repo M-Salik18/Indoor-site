@@ -201,6 +201,30 @@ def test_application_security() -> None:
     else:
         errors.append("Check 16 FAILED: AuthContext lacks async race-condition or stale-profile guards.")
 
+    # 17. Public Catalogue Key Isolation & Active-Only Filtering
+    catalogue_ts = Path("lib/supabase/catalogue.ts").read_text(encoding="utf-8")
+    if (
+        "process.env.SUPABASE_SERVICE_ROLE_KEY" not in catalogue_ts
+        and "createAdminClient" not in catalogue_ts
+        and catalogue_ts.count(".eq('is_active', true)") >= 3
+    ):
+        tests_passed += 1
+        print("✔ Check 17: Public catalogue uses public anon keys only and explicitly filters active venues/facilities.")
+    else:
+        errors.append("Check 17 FAILED: Public catalogue violates key isolation or active-only filtering.")
+
+    # 18. Public Catalogue Pricing Scoping & Empty-Facility Guard
+    if (
+        ".eq('venue_id', venueRow.id)" in catalogue_ts
+        and ".in('facility_id', activeFacilityIds)" in catalogue_ts
+        and "if (facilities.length === 0)" in catalogue_ts
+        and catalogue_ts.index("if (facilities.length === 0)") < catalogue_ts.index(".from('pricing_rules')")
+    ):
+        tests_passed += 1
+        print("✔ Check 18: Public catalogue scopes pricing_rules to active venue/facilities and guards empty facility lists.")
+    else:
+        errors.append("Check 18 FAILED: Public catalogue missing pricing_rules scoping or empty-facility guard.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")

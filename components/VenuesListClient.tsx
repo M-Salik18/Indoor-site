@@ -1,24 +1,46 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
-import { useSearchParams } from 'next/navigation';
-import { useDemo } from '@/context/DemoContext';
+import { useRouter, useSearchParams } from 'next/navigation';
 import VenueCard from '@/components/VenueCard';
-import { 
-  Search, 
-  MapPin, 
-  Trophy, 
-  Filter, 
-  SlidersHorizontal, 
-  X, 
+import {
+  Search,
+  MapPin,
+  Trophy,
+  X,
   Building2,
-  Sparkles
+  Sparkles,
+  AlertCircle,
+  RefreshCw,
 } from 'lucide-react';
-import { DistrictType, SportType } from '@/types';
+import type { SportType, Venue } from '@/types';
 
-export default function VenuesListClient() {
+type SortOption = 'price_asc' | 'price_desc' | 'rating_desc' | 'name';
+
+interface VenuesListClientProps {
+  initialVenues: Venue[];
+  loadError?: string | null;
+}
+
+export default function VenuesListClient({
+  initialVenues,
+  loadError = null,
+}: VenuesListClientProps) {
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const { venues } = useDemo();
+  const venues = initialVenues;
+
+  const lowestVenuePrice = useMemo(() => {
+    if (venues.length === 0) return 500;
+    const minVal = Math.min(...venues.map((v) => v.startingPricePerHour));
+    return Math.max(500, Math.floor(minVal / 250) * 250);
+  }, [venues]);
+
+  const highestVenuePrice = useMemo(() => {
+    if (venues.length === 0) return 4000;
+    const maxVal = Math.max(...venues.map((v) => v.startingPricePerHour));
+    return Math.max(4000, Math.ceil(maxVal / 250) * 250);
+  }, [venues]);
 
   // Initial filter values from URL params
   const initialDistrict = searchParams.get('district') || '';
@@ -28,8 +50,8 @@ export default function VenuesListClient() {
   const [searchQuery, setSearchQuery] = useState(initialQuery);
   const [selectedDistrict, setSelectedDistrict] = useState<string>(initialDistrict);
   const [selectedSport, setSelectedSport] = useState<string>(initialSport);
-  const [maxPrice, setMaxPrice] = useState<number>(4000);
-  const [sortBy, setSortBy] = useState<'price_asc' | 'price_desc' | 'rating_desc' | 'name'>('rating_desc');
+  const [maxPrice, setMaxPrice] = useState<number>(highestVenuePrice);
+  const [sortBy, setSortBy] = useState<SortOption>('rating_desc');
 
   // Filter & sort logic
   const filteredVenues = useMemo(() => {
@@ -71,13 +93,13 @@ export default function VenuesListClient() {
     });
   }, [venues, searchQuery, selectedDistrict, selectedSport, maxPrice, sortBy]);
 
-  const hasActiveFilters = Boolean(searchQuery || selectedDistrict || selectedSport || maxPrice < 4000);
+  const hasActiveFilters = Boolean(searchQuery || selectedDistrict || selectedSport || maxPrice < highestVenuePrice);
 
   const clearAllFilters = () => {
     setSearchQuery('');
     setSelectedDistrict('');
     setSelectedSport('');
-    setMaxPrice(4000);
+    setMaxPrice(highestVenuePrice);
     setSortBy('rating_desc');
   };
 
@@ -139,6 +161,9 @@ export default function VenuesListClient() {
                   <option value="Colombo">Colombo (Western)</option>
                   <option value="Gampaha">Gampaha (Western)</option>
                   <option value="Kurunegala">Kurunegala (North West)</option>
+                  <option value="Galle">Galle (Southern)</option>
+                  <option value="Matara">Matara (Southern)</option>
+                  <option value="Kalutara">Kalutara (Western)</option>
                 </select>
               </div>
             </div>
@@ -157,11 +182,14 @@ export default function VenuesListClient() {
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
                 >
                   <option value="">All Sports</option>
-                  <option value="Football">Football / Futsal</option>
+                  <option value="Football">Football</option>
+                  <option value="Futsal">Futsal</option>
                   <option value="Badminton">Badminton</option>
-                  <option value="Snooker">Snooker & 8-Ball</option>
                   <option value="Cricket Nets">Cricket Nets</option>
+                  <option value="Snooker">Snooker</option>
+                  <option value="8-Ball Pool">8-Ball Pool</option>
                   <option value="Basketball">Basketball</option>
+                  <option value="Table Tennis">Table Tennis</option>
                 </select>
               </div>
             </div>
@@ -174,7 +202,7 @@ export default function VenuesListClient() {
               <select
                 id="venue-filter-sort"
                 value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as any)}
+                onChange={(e) => setSortBy(e.target.value as SortOption)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
               >
                 <option value="rating_desc">Highest Rated</option>
@@ -194,8 +222,8 @@ export default function VenuesListClient() {
               </span>
               <input
                 type="range"
-                min={1500}
-                max={4000}
+                min={lowestVenuePrice}
+                max={highestVenuePrice}
                 step={250}
                 value={maxPrice}
                 onChange={(e) => setMaxPrice(Number(e.target.value))}
@@ -222,8 +250,40 @@ export default function VenuesListClient() {
           </div>
         </div>
 
-        {/* Venues Grid or Empty State */}
-        {filteredVenues.length > 0 ? (
+        {/* Venues Grid, Error State, or Empty State */}
+        {loadError ? (
+          <div className="bg-slate-900 border border-rose-500/30 rounded-2xl p-10 text-center max-w-md mx-auto space-y-4 my-8">
+            <div className="w-12 h-12 rounded-xl bg-rose-500/10 border border-rose-500/30 mx-auto flex items-center justify-center text-rose-400">
+              <AlertCircle className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-white">Unable to Load Venues</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                We couldn&apos;t retrieve the live sports venue directory right now. Please try again shortly.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => router.refresh()}
+              className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+          </div>
+        ) : venues.length === 0 ? (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-12 text-center max-w-md mx-auto space-y-4 my-8">
+            <div className="w-12 h-12 rounded-xl bg-slate-800 mx-auto flex items-center justify-center text-slate-400">
+              <Building2 className="w-6 h-6" />
+            </div>
+            <div>
+              <h3 className="text-lg font-bold text-white">No Active Venues Available</h3>
+              <p className="text-xs text-slate-400 mt-1">
+                There are currently no active indoor sports venues published in the directory.
+              </p>
+            </div>
+          </div>
+        ) : filteredVenues.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
             {filteredVenues.map((venue) => (
               <VenueCard key={venue.id} venue={venue} />

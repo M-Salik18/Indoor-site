@@ -1,42 +1,58 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
-import { useDemo } from '@/context/DemoContext';
-import { 
-  MapPin, 
-  Phone, 
-  Mail, 
-  Clock, 
-  Calendar, 
-  Star, 
-  ShieldCheck, 
-  CheckCircle2, 
-  Sparkles, 
-  ChevronRight, 
-  Zap, 
+import { DEFAULT_VENUE_HERO_IMAGE } from '@/lib/supabase/mappers';
+import type { Facility, PricingRule, Venue } from '@/types';
+import {
+  MapPin,
+  Phone,
+  Mail,
+  Clock,
+  Star,
+  CheckCircle2,
+  ChevronRight,
+  Zap,
   ArrowLeft,
-  Building,
-  Info
+  Building2,
+  Info,
 } from 'lucide-react';
 
 interface VenueDetailClientProps {
-  slugOrId: string;
+  venue: Venue;
+  facilities: Facility[];
+  pricingRules: PricingRule[];
 }
 
-export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) {
-  const { venues, facilities, pricingRules, openBookingModal } = useDemo();
+export default function VenueDetailClient({
+  venue,
+  facilities,
+  pricingRules,
+}: VenueDetailClientProps) {
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
+  const [bookingNoticeTarget, setBookingNoticeTarget] = useState<string | null>(null);
 
-  // Find venue by slug or id
-  const venue = venues.find(v => v.slug === slugOrId || v.id === slugOrId) || venues[0];
-  const venueFacilities = facilities.filter(f => f.venueId === venue.id && f.isActive);
-  const venuePricingRules = pricingRules.filter(r => r.venueId === venue.id);
+  const venueFacilities = useMemo(
+    () => facilities.filter((f) => f.venueId === venue.id && f.isActive),
+    [facilities, venue.id]
+  );
 
-  const images = venue.galleryImages && venue.galleryImages.length > 0 
-    ? venue.galleryImages 
-    : [venue.heroImage];
+  const venuePricingRules = useMemo(() => {
+    const activeFacilityIds = new Set(venueFacilities.map((f) => f.id));
+    return pricingRules.filter(
+      (r) => r.venueId === venue.id && activeFacilityIds.has(r.facilityId)
+    );
+  }, [pricingRules, venue.id, venueFacilities]);
+
+  const images = useMemo(() => {
+    const gallery = (venue.galleryImages ?? []).map((img) => img.trim()).filter(Boolean);
+    if (gallery.length > 0) return gallery;
+    const hero = venue.heroImage?.trim() || DEFAULT_VENUE_HERO_IMAGE;
+    return [hero];
+  }, [venue.galleryImages, venue.heroImage]);
+
+  const activePhotoSrc = images[selectedPhotoIndex] || images[0] || DEFAULT_VENUE_HERO_IMAGE;
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200 py-8">
@@ -64,7 +80,7 @@ export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) 
           <div className="lg:col-span-7 space-y-3">
             <div className="relative h-72 sm:h-96 w-full rounded-3xl overflow-hidden border border-slate-800 bg-slate-900 shadow-2xl">
               <Image
-                src={images[selectedPhotoIndex] || venue.heroImage}
+                src={activePhotoSrc}
                 alt={venue.name}
                 fill
                 sizes="(max-width: 1024px) 100vw, 60vw"
@@ -72,13 +88,6 @@ export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) 
                 priority
               />
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
-              
-              {venue.id === 'venue-axion' && (
-                <div className="absolute top-4 left-4 bg-emerald-500/90 backdrop-blur-md text-slate-950 px-3 py-1 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-1.5 shadow-lg">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Primary Pilot Partner
-                </div>
-              )}
             </div>
 
             {/* Thumbnail Row */}
@@ -169,23 +178,44 @@ export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) 
 
             {/* Main Action Button */}
             <button
-              onClick={() => openBookingModal(venue.id)}
-              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-500 text-slate-950 font-black text-base shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+              type="button"
+              onClick={() =>
+                setBookingNoticeTarget((prev) =>
+                  prev === 'venue' ? null : 'venue'
+                )
+              }
+              className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-500 text-slate-950 font-black text-base shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <Zap className="w-5 h-5 fill-slate-950" />
               <span>Book a Turf or Court at {venue.name.split('–')[0].trim()}</span>
               <ChevronRight className="w-5 h-5" />
             </button>
 
-            {venue.id === 'venue-axion' && (
-              <div className="pt-2">
-                <Link
-                  href="/admin/venue"
-                  className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors border border-slate-700"
-                >
-                  <Building className="w-4 h-4 text-blue-400" />
-                  <span>Manage in Venue Admin (Demo)</span>
-                </Link>
+            {bookingNoticeTarget && (
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2.5">
+                <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold text-amber-300">
+                    {bookingNoticeTarget === 'venue'
+                      ? 'Online booking is coming in the next phase'
+                      : `Online availability for ${bookingNoticeTarget} is coming in the next phase`}
+                  </p>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Live slot reservations and OTP verification are being connected next. To reserve today, contact{' '}
+                    <a href={`tel:${venue.phone}`} className="underline text-emerald-300 font-semibold">
+                      {venue.phone}
+                    </a>
+                    {venue.email ? (
+                      <>
+                        {' '}or{' '}
+                        <a href={`mailto:${venue.email}`} className="underline text-emerald-300 font-semibold">
+                          {venue.email}
+                        </a>
+                      </>
+                    ) : null}
+                    .
+                  </p>
+                </div>
               </div>
             )}
 
@@ -209,54 +239,67 @@ export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) 
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            {venueFacilities.map((fac) => (
-              <div
-                key={fac.id}
-                className="rounded-2xl bg-slate-950 border border-slate-800 hover:border-emerald-500/40 p-5 flex flex-col justify-between transition-all group"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-900 text-emerald-400 border border-slate-800">
-                      {fac.sports.join(' / ')}
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      {fac.slotDurationMinutes}m slot
-                    </span>
-                  </div>
-
-                  <h3 className="text-base font-bold text-white group-hover:text-emerald-400 transition-colors">
-                    {fac.name}
-                  </h3>
-
-                  {fac.surfaceType && (
-                    <p className="text-xs text-slate-400 mt-1">
-                      {fac.surfaceType}
-                    </p>
-                  )}
-
-                  <div className="mt-3 space-y-1.5 border-t border-slate-900 pt-3">
-                    {fac.features.map((feat, i) => (
-                      <div key={i} className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                        <span>{feat}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="pt-4 mt-4 border-t border-slate-900 flex items-center justify-between">
-                  <button
-                    onClick={() => openBookingModal(venue.id, fac.id)}
-                    className="w-full py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 font-bold text-xs border border-emerald-500/30 transition-all text-center flex items-center justify-center gap-1.5"
-                  >
-                    <span>Check Availability</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+          {venueFacilities.length === 0 ? (
+            <div className="rounded-2xl bg-slate-950 border border-slate-800 p-8 text-center space-y-2">
+              <div className="w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 mx-auto flex items-center justify-center text-slate-400">
+                <Building2 className="w-5 h-5" />
               </div>
-            ))}
-          </div>
+              <h3 className="text-sm font-bold text-white">No Active Facilities Listed Yet</h3>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                This venue currently has no active pitches, courts, or tables published for online viewing. Contact {venue.phone} for facility inquiries.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {venueFacilities.map((fac) => (
+                <div
+                  key={fac.id}
+                  className="rounded-2xl bg-slate-950 border border-slate-800 hover:border-emerald-500/40 p-5 flex flex-col justify-between transition-all group"
+                >
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-900 text-emerald-400 border border-slate-800">
+                        {fac.sports.join(' / ') || 'Multi-Sport'}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {fac.slotDurationMinutes}m slot
+                      </span>
+                    </div>
+
+                    <h3 className="text-base font-bold text-white group-hover:text-emerald-400 transition-colors">
+                      {fac.name}
+                    </h3>
+
+                    {fac.surfaceType && (
+                      <p className="text-xs text-slate-400 mt-1">
+                        {fac.surfaceType}
+                      </p>
+                    )}
+
+                    <div className="mt-3 space-y-1.5 border-t border-slate-900 pt-3">
+                      {fac.features.map((feat, i) => (
+                        <div key={i} className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                          <span>{feat}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-4 mt-4 border-t border-slate-900 flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => setBookingNoticeTarget(fac.name)}
+                      className="w-full py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 font-bold text-xs border border-emerald-500/30 transition-all text-center flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>Check Availability</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Pricing Schedule Table (Section 10 Flexible Pricing Demonstration) */}
@@ -280,39 +323,48 @@ export default function VenueDetailClient({ slugOrId }: VenueDetailClientProps) 
             Each venue maintains independent hourly pricing rules for weekdays, weekends, and peak night hours.
           </p>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs text-slate-300">
-              <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                <tr>
-                  <th className="py-3 px-4">Facility</th>
-                  <th className="py-3 px-4">Day Type</th>
-                  <th className="py-3 px-4">Time Window</th>
-                  <th className="py-3 px-4">Hourly Price (LKR)</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80">
-                {venuePricingRules.map((rule) => {
-                  const fac = facilities.find(f => f.id === rule.facilityId);
-                  return (
-                    <tr key={rule.id} className="hover:bg-slate-950/40">
-                      <td className="py-3 px-4 font-bold text-white">
-                        {fac?.name || 'All Facilities'}
-                      </td>
-                      <td className="py-3 px-4 capitalize font-semibold text-slate-300">
-                        {rule.dayType === 'all' ? 'All Days (Mon–Sun)' : rule.dayType}
-                      </td>
-                      <td className="py-3 px-4 text-slate-300 font-mono">
-                        {rule.startTime} – {rule.endTime === '00:00' ? '12:00 AM' : rule.endTime}
-                      </td>
-                      <td className="py-3 px-4 font-black text-emerald-400 text-sm">
-                        LKR {rule.pricePerHour.toLocaleString()}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {venuePricingRules.length === 0 ? (
+            <div className="rounded-2xl bg-slate-950 border border-slate-800 p-6 text-center space-y-1.5">
+              <p className="text-sm font-bold text-white">No Hourly Pricing Schedule Published Yet</p>
+              <p className="text-xs text-slate-400">
+                Please contact the venue at {venue.phone} for current hourly court and pitch rates.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-300">
+                <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
+                  <tr>
+                    <th className="py-3 px-4">Facility</th>
+                    <th className="py-3 px-4">Day Type</th>
+                    <th className="py-3 px-4">Time Window</th>
+                    <th className="py-3 px-4">Hourly Price (LKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/80">
+                  {venuePricingRules.map((rule) => {
+                    const fac = venueFacilities.find((f) => f.id === rule.facilityId);
+                    return (
+                      <tr key={rule.id} className="hover:bg-slate-950/40">
+                        <td className="py-3 px-4 font-bold text-white">
+                          {fac?.name || 'Facility'}
+                        </td>
+                        <td className="py-3 px-4 capitalize font-semibold text-slate-300">
+                          {rule.dayType === 'all' ? 'All Days (Mon–Sun)' : rule.dayType}
+                        </td>
+                        <td className="py-3 px-4 text-slate-300 font-mono">
+                          {rule.startTime} – {rule.endTime === '00:00' ? '12:00 AM' : rule.endTime}
+                        </td>
+                        <td className="py-3 px-4 font-black text-emerald-400 text-sm">
+                          LKR {rule.pricePerHour.toLocaleString()}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         {/* Amenities & Overview Description */}
