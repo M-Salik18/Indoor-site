@@ -10,31 +10,31 @@ def test_application_security() -> None:
     errors: list[str] = []
     tests_passed = 0
 
-    # 01. Super Admin Route Guard
+    # 01. Super Admin Route Guard (Server-Side Supabase Auth + Profile Role)
     super_page = Path("app/admin/super/page.tsx").read_text(encoding="utf-8")
     if (
-        "isHydrated" in super_page
-        and "currentAdmin" in super_page
-        and "router.push('/admin/login')" in super_page
+        "auth.getUser()" in super_page
+        and "from('profiles')" in super_page
+        and "redirect('/admin/login')" in super_page
         and "super_admin" in super_page
     ):
         tests_passed += 1
-        print("✔ Check 01: Super Admin route guard enforces hydration-safe authentication & super_admin role check.")
+        print("✔ Check 01: Super Admin route guard enforces server-side Supabase Auth & super_admin role check.")
     else:
-        errors.append("Check 01 FAILED: Super Admin route guard missing hydration or role check.")
+        errors.append("Check 01 FAILED: Super Admin route guard missing server-side auth or role check.")
 
-    # 02. Venue Admin Route Guard
+    # 02. Venue Admin Route Guard (Server-Side Supabase Auth + Profile Role)
     venue_page = Path("app/admin/venue/page.tsx").read_text(encoding="utf-8")
     if (
-        "isHydrated" in venue_page
-        and "currentAdmin" in venue_page
-        and "router.push('/admin/login')" in venue_page
+        "auth.getUser()" in venue_page
+        and "from('profiles')" in venue_page
+        and "redirect('/admin/login')" in venue_page
         and "venue_admin" in venue_page
     ):
         tests_passed += 1
-        print("✔ Check 02: Venue Admin route guard enforces hydration-safe authentication & venue_admin role check.")
+        print("✔ Check 02: Venue Admin route guard enforces server-side Supabase Auth & venue_admin role check.")
     else:
-        errors.append("Check 02 FAILED: Venue Admin route guard missing hydration or role check.")
+        errors.append("Check 02 FAILED: Venue Admin route guard missing server-side auth or role check.")
 
     # 03. Client Supabase Key Isolation
     client_ts = Path("lib/supabase/client.ts").read_text(encoding="utf-8")
@@ -56,11 +56,11 @@ def test_application_security() -> None:
 
     # 05. Venue Admin Tenant Boundary in VenueAdminView
     venue_admin_view = Path("components/admin/VenueAdminView.tsx").read_text(encoding="utf-8")
-    if "currentAdmin.venueId" in venue_admin_view and "activeVenueId" in venue_admin_view and "lockedVenueId" in venue_admin_view:
+    if "effectiveVenueId" in venue_admin_view and "activeVenueId" in venue_admin_view and "lockedVenueId" in venue_admin_view:
         tests_passed += 1
-        print("✔ Check 05: VenueAdminView binds active venue to currentAdmin.venueId, preventing cross-tenant leakage.")
+        print("✔ Check 05: VenueAdminView binds active venue to verified venueId, preventing cross-tenant leakage.")
     else:
-        errors.append("Check 05 FAILED: VenueAdminView lacks strict currentAdmin.venueId tenant binding.")
+        errors.append("Check 05 FAILED: VenueAdminView lacks strict venueId tenant binding.")
 
     # 06. SMS Dispatcher & Sri Lankan Mobile Validation
     sms_ts = Path("lib/sms/sender.ts").read_text(encoding="utf-8")
@@ -107,6 +107,195 @@ def test_application_security() -> None:
     else:
         errors.append("Check 09 FAILED: BookingModal uses untyped any for booking state.")
 
+    # 10. Next.js 16 Proxy Session Refresh & Unauthenticated Admin Redirects
+    proxy_path = Path("proxy.ts")
+    if not proxy_path.exists():
+        errors.append("Check 10 FAILED: proxy.ts is missing.")
+    else:
+        proxy_ts = proxy_path.read_text(encoding="utf-8")
+        if (
+            "export async function proxy" in proxy_ts
+            and "createServerClient" in proxy_ts
+            and "supabase.auth.getUser()" in proxy_ts
+            and "/admin/venue" in proxy_ts
+            and "/admin/super" in proxy_ts
+            and "NextResponse.redirect" in proxy_ts
+            and "/admin/login" in proxy_ts
+        ):
+            tests_passed += 1
+            print("✔ Check 10: proxy.ts refreshes Supabase sessions and redirects unauthenticated admin routes.")
+        else:
+            errors.append("Check 10 FAILED: proxy.ts missing session refresh or unauthenticated admin redirects.")
+
+    # 11. Login Fail-Closed Behavior for Missing, Unlinked, or Customer Profiles
+    login_page = Path("app/admin/login/page.tsx").read_text(encoding="utf-8")
+    signout_count = login_page.count("await supabase.auth.signOut()")
+    if (
+        "signInWithPassword" in login_page
+        and "from('profiles')" in login_page
+        and "!profileRow.venue_id" in login_page
+        and signout_count >= 3
+    ):
+        tests_passed += 1
+        print("✔ Check 11: Admin login fails closed with signOut() for missing, unlinked, or non-admin profiles.")
+    else:
+        errors.append("Check 11 FAILED: Admin login missing fail-closed signOut() checks.")
+
+    # 12. Server-Side Venue Admin Null Venue ID Rejection
+    if "role === 'venue_admin' && !venueId" in venue_page:
+        tests_passed += 1
+        print("✔ Check 12: Server-side Venue Admin gate rejects venue_admin accounts with null venue_id.")
+    else:
+        errors.append("Check 12 FAILED: Venue Admin server gate does not reject null venue_id.")
+
+    # 13. No Hardcoded Demo Credentials or Active Demo Login Controls
+    demo_bar = Path("components/DemoRoleBar.tsx").read_text(encoding="utf-8")
+    super_view = Path("components/admin/SuperAdminView.tsx").read_text(encoding="utf-8")
+    if (
+        "return null;" in demo_bar
+        and "loginAdmin" not in demo_bar
+        and "demo123" not in demo_bar
+        and "loginAdmin" not in login_page
+        and "demo123" not in login_page
+        and "loginAdmin" not in super_view
+    ):
+        tests_passed += 1
+        print("✔ Check 13: No hardcoded demo credentials or active demo login controls remain.")
+    else:
+        errors.append("Check 13 FAILED: Legacy demo credentials or loginAdmin controls still present.")
+
+    # 14. No Venue-Admin Fallback to Demo Venue in VenueAdminView
+    if (
+        "isVenueAdmin ? (lockedVenueId ?? '')" in venue_admin_view
+        and "|| venues[0]" not in venue_admin_view
+        and "(isVenueAdmin && !lockedVenueId) || !currentVenue" in venue_admin_view
+    ):
+        tests_passed += 1
+        print("✔ Check 14: VenueAdminView fails closed without falling back to a demo venue.")
+    else:
+        errors.append("Check 14 FAILED: VenueAdminView may fall back to a demo venue when venueId is missing.")
+
+    # 15. Super Admin & Admin Logout Visible on Mobile and Desktop via Supabase Auth
+    navbar_ts = Path("components/Navbar.tsx").read_text(encoding="utf-8")
+    if (
+        "useAuth()" in navbar_ts
+        and "await signOut()" in navbar_ts
+        and "onClick={handleSignOut}" in navbar_ts
+        and "hidden sm:flex items-center gap-2" not in navbar_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 15: Navbar exposes Supabase Auth logout on both mobile and desktop viewports.")
+    else:
+        errors.append("Check 15 FAILED: Navbar logout missing Supabase Auth signOut or hidden on mobile.")
+
+    # 16. AuthContext Race-Condition & Stale-Profile Protection
+    auth_ctx = Path("context/AuthContext.tsx").read_text(encoding="utf-8")
+    if (
+        "requestIdRef" in auth_ctx
+        and "activeUserIdRef" in auth_ctx
+        and "requestId !== requestIdRef.current" in auth_ctx
+        and "await supabase.auth.signOut()" in auth_ctx
+    ):
+        tests_passed += 1
+        print("✔ Check 16: AuthContext prevents stale profile exposure and async race conditions.")
+    else:
+        errors.append("Check 16 FAILED: AuthContext lacks async race-condition or stale-profile guards.")
+
+    # 17. Public Catalogue Key Isolation & Active-Only Filtering
+    catalogue_ts = Path("lib/supabase/catalogue.ts").read_text(encoding="utf-8")
+    if (
+        "process.env.SUPABASE_SERVICE_ROLE_KEY" not in catalogue_ts
+        and "createAdminClient" not in catalogue_ts
+        and catalogue_ts.count(".eq('is_active', true)") >= 3
+    ):
+        tests_passed += 1
+        print("✔ Check 17: Public catalogue uses public anon keys only and explicitly filters active venues/facilities.")
+    else:
+        errors.append("Check 17 FAILED: Public catalogue violates key isolation or active-only filtering.")
+
+    # 18. Public Catalogue Pricing Scoping & Empty-Facility Guard
+    if (
+        ".eq('venue_id', venueRow.id)" in catalogue_ts
+        and ".in('facility_id', activeFacilityIds)" in catalogue_ts
+        and "if (facilities.length === 0)" in catalogue_ts
+        and catalogue_ts.index("if (facilities.length === 0)") < catalogue_ts.index(".from('pricing_rules')")
+    ):
+        tests_passed += 1
+        print("✔ Check 18: Public catalogue scopes pricing_rules to active venue/facilities and guards empty facility lists.")
+    else:
+        errors.append("Check 18 FAILED: Public catalogue missing pricing_rules scoping or empty-facility guard.")
+
+    # 19. Concurrent OTP Issuance Protection, Canonical Phone Normalization & Rejection Sampling
+    otp_mig = Path("COURTLY_OTP_SMS_BRIDGE_MIGRATION.sql").read_text(encoding="utf-8")
+    if (
+        "fn_normalize_sl_phone(p_phone)" in otp_mig
+        and "pg_advisory_xact_lock(hashtext('courtly_guest_otp:' || v_clean_phone))" in otp_mig
+        and "EXIT WHEN v_random_int < 2147400000" in otp_mig
+        and otp_mig.index("fn_normalize_sl_phone(p_phone)") < otp_mig.index("pg_advisory_xact_lock")
+        and otp_mig.index("pg_advisory_xact_lock") < otp_mig.index("INTERVAL '60 seconds'")
+        and otp_mig.count("public.fn_normalize_sl_phone(") >= 3
+    ):
+        tests_passed += 1
+        print("✔ Check 19: OTP bridge migration canonicalizes phone formats across OTP/booking and enforces advisory lock + rejection sampling.")
+    else:
+        errors.append("Check 19 FAILED: OTP bridge migration missing canonical phone normalization, advisory lock ordering, or rejection sampling.")
+
+    # 20. Service-Role-Only OTP Bridge & Invalidation Grants
+    if (
+        "REVOKE ALL ON FUNCTION public.fn_issue_guest_otp_internal(TEXT) FROM PUBLIC, anon, authenticated, service_role;" in otp_mig
+        and "GRANT EXECUTE ON FUNCTION public.issue_guest_booking_otp_for_sms(TEXT) TO service_role;" in otp_mig
+        and "GRANT EXECUTE ON FUNCTION public.invalidate_guest_otp_session(UUID) TO service_role;" in otp_mig
+        and otp_mig.count("COALESCE(auth.role(), '') != 'service_role'") >= 2
+    ):
+        tests_passed += 1
+        print("✔ Check 20: Privileged OTP SMS bridge and invalidation RPCs are strictly restricted to service_role.")
+    else:
+        errors.append("Check 20 FAILED: Privileged OTP RPC grants or service_role checks incomplete.")
+
+    # 21. Targeted OTP Cleanup on Definitive SMS Failure (Preserved on Timeout)
+    bookings_ts = Path("lib/supabase/bookings.ts").read_text(encoding="utf-8")
+    if (
+        "invalidate_guest_otp_session" in bookings_ts
+        and "smsResult.status === 'rejected'" in bookings_ts
+        and "smsResult.status === 'http_error'" in bookings_ts
+        and "timeout_uncertain" in sms_ts
+        and "p_session_id: payload.session_id" in bookings_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 21: Definitive Notify.lk failures invalidate exact OTP session while timeouts preserve delivery window.")
+    else:
+        errors.append("Check 21 FAILED: OTP delivery cleanup or timeout preservation logic incomplete.")
+
+    # 22. Notify.lk Contract, Recipient Format (947XXXXXXXX) & Fail-Closed Configuration
+    if (
+        "https://app.notify.lk/api/v1/send" in sms_ts
+        and "application/x-www-form-urlencoded" in sms_ts
+        and "normalizedPhone.replace(/^\\+/, '')" in sms_ts
+        and "responseJson.status !== 'success'" in sms_ts
+        and "responseJson.data !== 'Sent'" in sms_ts
+        and "AbortController" in sms_ts
+        and "development-simulation" not in sms_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 22: Notify.lk SMS sender uses 947XXXXXXXX recipient format, top-level status/Sent check, timeout, and fail-closed config.")
+    else:
+        errors.append("Check 22 FAILED: Notify.lk SMS sender contract, recipient format, or response parsing check failed.")
+
+    # 23. No OTP Leakage in OTP API Routes or Booking Service
+    otp_req_route = Path("app/api/bookings/otp/request/route.ts").read_text(encoding="utf-8")
+    otp_verify_route = Path("app/api/bookings/otp/verify/route.ts").read_text(encoding="utf-8")
+    if (
+        "otp_code" not in otp_req_route
+        and "session_id" not in otp_req_route
+        and "console.log" not in otp_req_route
+        and "console.log" not in otp_verify_route
+        and "console.log" not in bookings_ts
+    ):
+        tests_passed += 1
+        print("✔ Check 23: OTP API routes and booking service do not expose or log OTP codes or session IDs.")
+    else:
+        errors.append("Check 23 FAILED: Potential OTP or session ID leakage detected in OTP routes or service.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")
@@ -116,7 +305,7 @@ def test_application_security() -> None:
             print(f"ERROR: {err}")
         sys.exit(1)
     else:
-        print("APPLICATION SECURITY AUDIT COMPLETED SUCCESSFULLY: 100% PASS RATE (9/9 Checks)")
+        print(f"APPLICATION SECURITY AUDIT COMPLETED SUCCESSFULLY: 100% PASS RATE ({tests_passed}/{tests_passed} Checks)")
 
 
 if __name__ == "__main__":

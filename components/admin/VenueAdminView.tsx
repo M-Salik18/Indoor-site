@@ -3,6 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useDemo } from '@/context/DemoContext';
+import { useAuth } from '@/context/AuthContext';
 import { DemoBooking, BookingStatus, PaymentCollectionStatus } from '@/types';
 import BookingDetailDrawer from '@/components/admin/BookingDetailDrawer';
 import PricingEditor from '@/components/admin/PricingEditor';
@@ -32,8 +33,18 @@ import {
   Shield
 } from 'lucide-react';
 
-export default function VenueAdminView() {
+export interface ServerAdminContext {
+  id: string;
+  fullName: string;
+  phone: string | null;
+  role: 'venue_admin' | 'super_admin';
+  venueId: string | null;
+  email: string;
+}
+
+export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAdminContext }) {
   const router = useRouter();
+  const { signOut, profile: authProfile, user: authUser } = useAuth();
   const {
     venues,
     facilities,
@@ -42,17 +53,21 @@ export default function VenueAdminView() {
     updateBookingStatus,
     updatePaymentStatus,
     openBookingModal,
-    currentAdmin,
-    logoutAdmin
   } = useDemo();
 
-  // If user is a logged-in venue_admin, lock strictly to their venue ID
-  const isVenueAdmin = currentAdmin?.role === 'venue_admin';
-  const lockedVenueId = isVenueAdmin && currentAdmin.venueId ? currentAdmin.venueId : null;
+  const effectiveRole = serverAdmin?.role || authProfile?.role;
+  const effectiveVenueId = serverAdmin?.venueId ?? authProfile?.venueId ?? null;
+  const effectiveName = serverAdmin?.fullName || authProfile?.fullName || 'Venue Admin';
+  const effectiveEmail = serverAdmin?.email || authUser?.email || '';
 
-  // Selected venue in admin (locked if venue_admin, else controllable by super_admin)
+  // If user is a logged-in venue_admin, lock strictly to their verified venue ID (never fall back to a demo venue)
+  const isVenueAdmin = effectiveRole === 'venue_admin';
+  const isSuperAdmin = effectiveRole === 'super_admin';
+  const lockedVenueId = isVenueAdmin ? effectiveVenueId : null;
+
+  // Selected venue in admin (controllable only by super_admin)
   const [selectedVenueId, setSelectedVenueId] = useState<string>('venue-axion');
-  const activeVenueId = lockedVenueId || selectedVenueId;
+  const activeVenueId = isVenueAdmin ? (lockedVenueId ?? '') : (isSuperAdmin ? selectedVenueId : '');
 
   const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'pricing' | 'facilities' | 'settings'>('overview');
 
@@ -64,8 +79,8 @@ export default function VenueAdminView() {
   // Selected booking for drawer inspection
   const [inspectedBooking, setInspectedBooking] = useState<DemoBooking | null>(null);
 
-  const currentVenue = venues.find(v => v.id === activeVenueId) || venues[0];
-  const venueFacilities = facilities.filter(f => f.venueId === activeVenueId);
+  const currentVenue = activeVenueId ? venues.find(v => v.id === activeVenueId) : undefined;
+  const venueFacilities = activeVenueId ? facilities.filter(f => f.venueId === activeVenueId) : [];
 
   // All bookings for this venue
   const venueBookings = useMemo(() => {
@@ -100,6 +115,44 @@ export default function VenueAdminView() {
       return true;
     });
   }, [venueBookings, filterFacilityId, filterStatus, filterDate]);
+
+  // Fail closed if role is unauthorized or venue_admin lacks a valid assigned venue
+  if ((!isVenueAdmin && !isSuperAdmin) || (isVenueAdmin && !lockedVenueId) || !currentVenue) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-200">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 space-y-5 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 mx-auto flex items-center justify-center text-amber-400">
+            <Shield className="w-8 h-8" />
+          </div>
+          <div>
+            <span className="text-[10px] font-bold uppercase tracking-widest text-amber-400 bg-amber-950 px-2.5 py-0.5 rounded-full border border-amber-800/40">
+              Access Unavailable
+            </span>
+            <h1 className="text-xl font-bold text-white mt-2">
+              Venue Portal Unavailable
+            </h1>
+            <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+              {isVenueAdmin
+                ? 'Your venue administrator account does not have a valid assigned indoor venue.'
+                : 'Your account is not authorized to access this venue portal.'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await signOut();
+              router.push('/admin/login');
+              router.refresh();
+            }}
+            className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out & Return to Login</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200 py-6 sm:py-10">
@@ -141,14 +194,17 @@ export default function VenueAdminView() {
               <div className="flex items-center gap-2">
                 <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs">
                   <User className="w-3.5 h-3.5 text-blue-400" />
-                  <span className="text-slate-200 font-semibold">{currentAdmin.ownerName || currentAdmin.indoorName}</span>
-                  <span className="text-slate-500">(@{currentAdmin.username})</span>
+                  <span className="text-slate-200 font-semibold">{effectiveName}</span>
+                  {effectiveEmail && (
+                    <span className="text-slate-500">({effectiveEmail})</span>
+                  )}
                 </div>
 
                 <button
-                  onClick={() => {
-                    logoutAdmin();
+                  onClick={async () => {
+                    await signOut();
                     router.push('/admin/login');
+                    router.refresh();
                   }}
                   className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white text-xs font-semibold transition-colors flex items-center gap-1.5"
                   title="Log out of this venue portal"

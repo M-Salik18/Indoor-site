@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Geist, Geist_Mono } from 'next/font/google';
 import './globals.css';
 import { DemoProvider } from '@/context/DemoContext';
+import { AuthProvider } from '@/context/AuthContext';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
 import BookingModal from '@/components/BookingModal';
@@ -41,16 +42,18 @@ export default function RootLayout({
         />
       </head>
       <body className="min-h-full flex flex-col bg-slate-950 text-slate-100 selection:bg-emerald-500 selection:text-slate-950 font-sans transition-colors duration-200">
-        <DemoProvider>
-          <Suspense fallback={<div className="h-16 sm:h-20 bg-slate-900" />}>
-            <Navbar />
-          </Suspense>
-          <div className="flex-1 flex flex-col">
-            {children}
-          </div>
-          <Footer />
-          <BookingModal />
-        </DemoProvider>
+        <AuthProvider>
+          <DemoProvider>
+            <Suspense fallback={<div className="h-16 sm:h-20 bg-slate-900" />}>
+              <Navbar />
+            </Suspense>
+            <div className="flex-1 flex flex-col">
+              {children}
+            </div>
+            <Footer />
+            <BookingModal />
+          </DemoProvider>
+        </AuthProvider>
       </body>
     </html>
   );
