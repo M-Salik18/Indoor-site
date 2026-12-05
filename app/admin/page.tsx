@@ -1,28 +1,45 @@
-'use client';
+import React, { Suspense } from 'react';
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
 
-import { useEffect } from 'react';
-import { useRouter } from 'next/navigation';
-import { useDemo } from '@/context/DemoContext';
+async function AdminRedirectGate(): Promise<React.ReactNode> {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect('/admin/login');
+  }
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role, venue_id')
+    .eq('id', user.id)
+    .maybeSingle<{ role: string; venue_id: string | null }>();
+
+  if (profile?.role === 'super_admin') {
+    redirect('/admin/super');
+  }
+
+  if (profile?.role === 'venue_admin' && profile.venue_id) {
+    redirect('/admin/venue');
+  }
+
+  redirect('/admin/login');
+  return null;
+}
 
 export default function AdminIndexPage() {
-  const router = useRouter();
-  const { currentAdmin } = useDemo();
-
-  useEffect(() => {
-    if (currentAdmin) {
-      if (currentAdmin.role === 'super_admin') {
-        router.replace('/admin/super');
-      } else {
-        router.replace('/admin/venue');
-      }
-    } else {
-      router.replace('/admin/login');
-    }
-  }, [currentAdmin, router]);
-
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-xs">
-      Directing to admin portal...
-    </div>
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-xs">
+          Directing to admin portal...
+        </div>
+      }
+    >
+      <AdminRedirectGate />
+    </Suspense>
   );
 }

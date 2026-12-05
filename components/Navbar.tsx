@@ -2,25 +2,40 @@
 
 import React from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useDemo } from '@/context/DemoContext';
-import { 
-  Trophy, 
-  Sun, 
-  Moon, 
-  Building, 
+import { useAuth } from '@/context/AuthContext';
+import {
+  Trophy,
+  Sun,
+  Moon,
+  Building,
   LogOut,
-  Shield
+  LogIn,
+  Shield,
 } from 'lucide-react';
 
 export default function Navbar() {
-  const { currentAdmin, logoutAdmin, theme, toggleTheme } = useDemo();
+  const router = useRouter();
+  const { theme, toggleTheme } = useDemo();
+  const { user, profile, isLoading, signOut } = useAuth();
+
+  const isAdmin =
+    !isLoading &&
+    !!user &&
+    (profile?.role === 'super_admin' || profile?.role === 'venue_admin');
+
+  const handleSignOut = async () => {
+    await signOut();
+    router.push('/admin/login');
+    router.refresh();
+  };
 
   return (
     <header className="w-full bg-slate-900/95 border-b border-slate-800 backdrop-blur-md sticky top-0 z-40 transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-16 sm:h-20">
-          
-          {/* Left: Theme Switcher (Dark / Light Mode) & Optional Admin indicator */}
+          {/* Left: Theme Switcher (Dark / Light Mode) & Auth Admin indicator */}
           <div className="flex items-center gap-3">
             <button
               onClick={toggleTheme}
@@ -42,37 +57,48 @@ export default function Navbar() {
               )}
             </button>
 
-            {/* Admin status pill if logged in */}
-            {currentAdmin && (
-              <div className="hidden sm:flex items-center gap-2 pl-3 border-l border-slate-800">
+            {isAdmin && profile ? (
+              <div className="flex items-center gap-1.5 sm:gap-2 pl-2 sm:pl-3 border-l border-slate-800">
                 <Link
-                  href={currentAdmin.role === 'super_admin' ? '/admin/super' : '/admin/venue'}
-                  className="px-2.5 py-1 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800/60 border border-slate-700/50 flex items-center gap-1.5 transition-colors"
+                  href={profile.role === 'super_admin' ? '/admin/super' : '/admin/venue'}
+                  className="px-2 sm:px-2.5 py-1 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800/60 border border-slate-700/50 flex items-center gap-1.5 transition-colors"
                 >
-                  {currentAdmin.role === 'super_admin' ? (
-                    <Shield className="w-3.5 h-3.5 text-purple-400" />
+                  {profile.role === 'super_admin' ? (
+                    <Shield className="w-3.5 h-3.5 text-purple-400 shrink-0" />
                   ) : (
-                    <Building className="w-3.5 h-3.5 text-emerald-400" />
+                    <Building className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   )}
-                  <span className="max-w-[130px] truncate">{currentAdmin.indoorName}</span>
+                  <span className="hidden xs:inline sm:inline max-w-[90px] sm:max-w-[150px] truncate">{profile.fullName}</span>
                 </Link>
 
                 <button
-                  onClick={() => logoutAdmin()}
-                  className="text-xs text-slate-400 hover:text-rose-400 transition-colors p-1 flex items-center gap-1"
+                  type="button"
+                  onClick={handleSignOut}
+                  className="text-xs text-slate-400 hover:text-rose-400 transition-colors p-1.5 sm:p-1 flex items-center gap-1 cursor-pointer"
                   title="Log out of admin portal"
+                  aria-label="Log out of admin portal"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">Logout</span>
+                  <span className="hidden sm:inline">Logout</span>
                 </button>
               </div>
-            )}
+            ) : !isLoading ? (
+              <div className="flex items-center pl-2 sm:pl-3 border-l border-slate-800">
+                <Link
+                  href="/admin/login"
+                  className="px-2 sm:px-2.5 py-1 rounded-lg text-xs font-medium text-slate-400 hover:text-white bg-slate-800/40 border border-slate-800 hover:border-slate-700 flex items-center gap-1.5 transition-colors"
+                >
+                  <LogIn className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="hidden sm:inline">Admin Login</span>
+                </Link>
+              </div>
+            ) : null}
           </div>
 
           {/* Right Top: The "Courtly" Brand Logo & Title */}
           <div className="flex items-center gap-3">
-            <Link 
-              href="/" 
+            <Link
+              href="/"
               className="flex items-center gap-2.5 group"
               id="header-brand-logo"
             >
@@ -91,7 +117,6 @@ export default function Navbar() {
               </div>
             </Link>
           </div>
-
         </div>
       </div>
     </header>
