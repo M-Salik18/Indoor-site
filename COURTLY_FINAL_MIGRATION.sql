@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS public.bookings (
     updated_at TIMESTAMPTZ DEFAULT NOW() NOT NULL,
     CONSTRAINT fk_booking_facility_venue FOREIGN KEY (facility_id, venue_id) 
         REFERENCES public.facilities(id, venue_id) ON DELETE RESTRICT,
+    CONSTRAINT uq_booking_venue UNIQUE (id, venue_id), -- Enables composite foreign keys
     CONSTRAINT check_booking_time_order CHECK (
         end_time > start_time OR end_time = '00:00:00'
     )
