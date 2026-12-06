@@ -343,6 +343,25 @@ def test_application_security() -> None:
     else:
         errors.append("Check 26 FAILED: Live booking modal connection or DemoContext isolation check failed.")
 
+    # 27. Pricing Coverage Enforcement Across Price Preview, Guest Booking & Admin Booking
+    bookings_service = Path("lib/supabase/bookings.ts").read_text(encoding="utf-8")
+    venue_admin_service = Path("lib/supabase/venueAdmin.ts").read_text(encoding="utf-8")
+    calc_idx = bookings_service.find("export async function calculateBookingPrice")
+    guest_idx = bookings_service.find("export async function createGuestBooking")
+    admin_idx = venue_admin_service.find("export async function createVenueAdminBooking")
+    if (
+        calc_idx != -1
+        and guest_idx != -1
+        and admin_idx != -1
+        and "verifyFacilityPricingCoverage" in bookings_service[calc_idx:guest_idx]
+        and "verifyFacilityPricingCoverage" in bookings_service[guest_idx:]
+        and "verifyFacilityPricingCoverage" in venue_admin_service[admin_idx:]
+    ):
+        tests_passed += 1
+        print("✔ Check 27: Public price preview, guest booking, and admin booking all enforce verifyFacilityPricingCoverage.")
+    else:
+        errors.append("Check 27 FAILED: Missing pricing coverage validation in one or more booking/price paths.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")

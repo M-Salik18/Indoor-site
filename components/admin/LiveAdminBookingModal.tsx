@@ -120,12 +120,11 @@ export default function LiveAdminBookingModal({
     [activeFacilities, selectedFacilityId]
   );
 
-  // Reset modal state on open or venue change
+  // Reset modal state only when opening or switching venues
   useEffect(() => {
     if (!isOpen) return;
-    const firstFacility = activeFacilities[0];
-    setSelectedFacilityId(firstFacility?.id ?? '');
-    setSelectedSport(firstFacility?.sports[0] ?? '');
+    setSelectedFacilityId('');
+    setSelectedSport('');
     setBookingDate(getColomboTodayDateString());
     setSelectedSlotIndices([]);
     setPriceInfo(null);
@@ -136,7 +135,20 @@ export default function LiveAdminBookingModal({
     setNotes('');
     setSubmitError(null);
     setCreatedBooking(null);
-  }, [isOpen, venue.id, activeFacilities]);
+  }, [isOpen, venue.id]);
+
+  // Auto-select first active facility if none (or invalid) is selected
+  useEffect(() => {
+    if (!isOpen || activeFacilities.length === 0) return;
+    if (
+      !selectedFacilityId ||
+      !activeFacilities.some((f) => f.id === selectedFacilityId)
+    ) {
+      const firstFacility = activeFacilities[0];
+      setSelectedFacilityId(firstFacility.id);
+      setSelectedSport(firstFacility.sports[0] ?? '');
+    }
+  }, [isOpen, activeFacilities, selectedFacilityId]);
 
   // Keep sport synced with selected facility
   useEffect(() => {
@@ -223,13 +235,15 @@ export default function LiveAdminBookingModal({
       setLoadingPrice(true);
       setPriceError(null);
       try {
-        const params = new URLSearchParams({
-          facilityId: selectedFacility.id,
-          bookingDate,
-          startTime: selectedStartTime,
-          endTime: selectedEndTime,
-        });
-        const response = await fetch(`/api/bookings/price?${params.toString()}`, {
+        const response = await fetch('/api/bookings/price', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            facilityId: selectedFacility.id,
+            bookingDate,
+            startTime: selectedStartTime,
+            endTime: selectedEndTime,
+          }),
           cache: 'no-store',
         });
         const data = (await response.json().catch(() => ({}))) as

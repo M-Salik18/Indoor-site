@@ -3,6 +3,7 @@ import {
   isValidBookingDate,
   isValidSlotTime,
   isValidUuid,
+  verifyFacilityPricingCoverage,
 } from '@/lib/supabase/bookings';
 import {
   isValidSriLankanMobile,
@@ -10,15 +11,19 @@ import {
 } from '@/lib/sms/sender';
 import {
   mapFacilityRow,
+  mapPricingRuleRow,
   mapVenueRow,
   type FacilityRow,
+  type PricingRuleRow,
   type VenueRow,
 } from '@/lib/supabase/mappers';
 import type {
   BookingStatus,
+  DayType,
   DemoBooking,
   Facility,
   PaymentCollectionStatus,
+  PricingRule,
   SportType,
   Venue,
   VenueSubscription,
@@ -34,6 +39,7 @@ export interface VenueAdminDashboardData {
   venue: Venue | null;
   availableVenues: AdminVenueOption[];
   facilities: Facility[];
+  pricingRules: PricingRule[];
   bookings: DemoBooking[];
   subscription: VenueSubscription | null;
 }
@@ -282,45 +288,60 @@ export async function getVenueAdminDashboardData(
       venue: null,
       availableVenues,
       facilities: [],
+      pricingRules: [],
       bookings: [],
       subscription: null,
     };
   }
 
-  const [venueRes, facilitiesRes, bookingsRes, subscriptionRes] =
-    await Promise.all([
-      supabase
-        .from('venues')
-        .select(
-          'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
-        )
-        .eq('id', targetVenueId)
-        .maybeSingle<VenueRow>(),
-      supabase
-        .from('facilities')
-        .select(
-          'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
-        )
-        .eq('venue_id', targetVenueId)
-        .order('name', { ascending: true })
-        .returns<FacilityRow[]>(),
-      supabase
-        .from('bookings')
-        .select(
-          'id, booking_ref, venue_id, facility_id, customer_name, customer_mobile, sport, booking_date, start_time, end_time, duration_hours, hourly_rate, total_price, status, payment_status, created_at, payment_collected_at, notes'
-        )
-        .eq('venue_id', targetVenueId)
-        .order('booking_date', { ascending: false })
-        .order('start_time', { ascending: false })
-        .returns<BookingDbRow[]>(),
-      supabase
-        .from('venue_subscriptions')
-        .select(
-          'id, venue_id, plan_name, monthly_price, status, current_period_start, current_period_end, next_billing_date, grace_period_until'
-        )
-        .eq('venue_id', targetVenueId)
-        .maybeSingle<SubscriptionDbRow>(),
-    ]);
+  const [
+    venueRes,
+    facilitiesRes,
+    pricingRulesRes,
+    bookingsRes,
+    subscriptionRes,
+  ] = await Promise.all([
+    supabase
+      .from('venues')
+      .select(
+        'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
+      )
+      .eq('id', targetVenueId)
+      .maybeSingle<VenueRow>(),
+    supabase
+      .from('facilities')
+      .select(
+        'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
+      )
+      .eq('venue_id', targetVenueId)
+      .order('name', { ascending: true })
+      .returns<FacilityRow[]>(),
+    supabase
+      .from('pricing_rules')
+      .select(
+        'id, venue_id, facility_id, day_type, start_time, end_time, price_per_hour'
+      )
+      .eq('venue_id', targetVenueId)
+      .order('day_type', { ascending: true })
+      .order('start_time', { ascending: true })
+      .returns<PricingRuleRow[]>(),
+    supabase
+      .from('bookings')
+      .select(
+        'id, booking_ref, venue_id, facility_id, customer_name, customer_mobile, sport, booking_date, start_time, end_time, duration_hours, hourly_rate, total_price, status, payment_status, created_at, payment_collected_at, notes'
+      )
+      .eq('venue_id', targetVenueId)
+      .order('booking_date', { ascending: false })
+      .order('start_time', { ascending: false })
+      .returns<BookingDbRow[]>(),
+    supabase
+      .from('venue_subscriptions')
+      .select(
+        'id, venue_id, plan_name, monthly_price, status, current_period_start, current_period_end, next_billing_date, grace_period_until'
+      )
+      .eq('venue_id', targetVenueId)
+      .maybeSingle<SubscriptionDbRow>(),
+  ]);
 
   if (venueRes.error) {
     throw new Error(`Failed to load venue: ${venueRes.error.message}`);
@@ -328,6 +349,11 @@ export async function getVenueAdminDashboardData(
   if (facilitiesRes.error) {
     throw new Error(
       `Failed to load facilities: ${facilitiesRes.error.message}`
+    );
+  }
+  if (pricingRulesRes.error) {
+    throw new Error(
+      `Failed to load pricing rules: ${pricingRulesRes.error.message}`
     );
   }
   if (bookingsRes.error) {
@@ -347,6 +373,7 @@ export async function getVenueAdminDashboardData(
   }
 
   const facilities = (facilitiesRes.data ?? []).map(mapFacilityRow);
+  const pricingRules = (pricingRulesRes.data ?? []).map(mapPricingRuleRow);
   const facilityNameById = new Map(facilities.map((f) => [f.id, f.name]));
 
   const bookings: DemoBooking[] = (bookingsRes.data ?? []).map((b) => ({
@@ -391,6 +418,7 @@ export async function getVenueAdminDashboardData(
     venue,
     availableVenues,
     facilities,
+    pricingRules,
     bookings,
     subscription,
   };
@@ -549,7 +577,7 @@ export async function createVenueAdminBooking(
     typeof input.customerName === 'string' ? input.customerName.trim() : '';
   if (!customerName || customerName.length > 120) {
     throw new VenueAdminMutationError(
-      'Customer full name is required (1–120 characters).',
+      'Customer full name is required (1â€“120 characters).',
       400
     );
   }
@@ -627,6 +655,21 @@ export async function createVenueAdminBooking(
     throw new VenueAdminMutationError(
       'Tenant Violation: Venue Admins can only create reservations within their own venue.',
       403
+    );
+  }
+
+  try {
+    await verifyFacilityPricingCoverage(
+      supabase,
+      facilityId,
+      bookingDate,
+      startTime,
+      endTime
+    );
+  } catch (err: unknown) {
+    throw new VenueAdminMutationError(
+      err instanceof Error ? err.message : 'Pricing is not configured for this facility.',
+      400
     );
   }
 
@@ -710,7 +753,7 @@ function validateFacilityInput(raw: FacilityMutationInput) {
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
   if (!name || name.length > 100) {
     throw new VenueAdminMutationError(
-      'Facility name is required (1–100 characters).',
+      'Facility name is required (1â€“100 characters).',
       400
     );
   }
@@ -931,7 +974,7 @@ export async function updateVenueAdminFacility(
     String(existing.venue_id) !== String(profile.venue_id)
   ) {
     throw new VenueAdminMutationError(
-      'Tenant Violation: Cannot modify another venue’s facility.',
+      'Tenant Violation: Cannot modify another venueâ€™s facility.',
       403
     );
   }
@@ -1059,6 +1102,7 @@ export async function updateVenueAdminFacility(
   return mapFacilityRow(updated);
 }
 
+
 /**
  * Soft-activates or deactivates a facility (never deletes records or booking history).
  */
@@ -1099,7 +1143,7 @@ export async function setVenueAdminFacilityActive(
     String(existing.venue_id) !== String(profile.venue_id)
   ) {
     throw new VenueAdminMutationError(
-      'Tenant Violation: Cannot modify another venue’s facility.',
+      'Tenant Violation: Cannot modify another venueâ€™s facility.',
       403
     );
   }
@@ -1138,6 +1182,421 @@ export async function setVenueAdminFacilityActive(
   }
 
   return mapFacilityRow(updated);
+}
+
+const VALID_DAY_TYPES: ReadonlySet<DayType> = new Set<DayType>([
+  'weekday',
+  'weekend',
+  'all',
+]);
+
+export interface PricingRuleMutationInput {
+  facilityId: string;
+  dayType: DayType;
+  startTime: string;
+  endTime: string;
+  pricePerHour: number;
+}
+
+function parseSqlTimeMinutes(hhmm: string): number {
+  const [hStr, mStr = '0'] = hhmm.trim().split(':');
+  return Number(hStr) * 60 + Number(mStr);
+}
+
+function validatePricingRuleInput(raw: PricingRuleMutationInput) {
+  const facilityId =
+    typeof raw.facilityId === 'string' ? raw.facilityId.trim() : '';
+  if (!isValidUuid(facilityId)) {
+    throw new VenueAdminMutationError('Invalid facilityId parameter.', 400);
+  }
+
+  if (!VALID_DAY_TYPES.has(raw.dayType)) {
+    throw new VenueAdminMutationError(
+      'dayType must be "weekday", "weekend", or "all".',
+      400
+    );
+  }
+
+  const startTime =
+    typeof raw.startTime === 'string' ? raw.startTime.trim() : '';
+  const endTime = typeof raw.endTime === 'string' ? raw.endTime.trim() : '';
+  if (!isValidSlotTime(startTime) || !isValidSlotTime(endTime)) {
+    throw new VenueAdminMutationError(
+      'Start and end times must be 30-minute aligned (HH:MM).',
+      400
+    );
+  }
+
+  const startMin = parseSqlTimeMinutes(startTime);
+  const rawEndMin = parseSqlTimeMinutes(endTime);
+  const endMin = rawEndMin === 0 ? 1440 : rawEndMin;
+
+  if (endMin <= startMin) {
+    throw new VenueAdminMutationError(
+      'End time must be later than start time.',
+      400
+    );
+  }
+
+  const pricePerHour = Number(raw.pricePerHour);
+  if (
+    !Number.isFinite(pricePerHour) ||
+    pricePerHour < 500 ||
+    pricePerHour > 100000
+  ) {
+    throw new VenueAdminMutationError(
+      'Hourly rate must be between LKR 500 and LKR 100,000.',
+      400
+    );
+  }
+
+  return {
+    facilityId,
+    dayType: raw.dayType,
+    startTime: normalizeSqlTime(startTime),
+    endTime: normalizeSqlTime(endTime),
+    startMin,
+    endMin,
+    pricePerHour: Math.round(pricePerHour * 100) / 100,
+  };
+}
+
+async function assertNoOverlappingPricingRule(
+  supabase: Awaited<ReturnType<typeof createClient<Record<string, unknown>>>>,
+  facilityId: string,
+  dayType: DayType,
+  startMin: number,
+  endMin: number,
+  excludeRuleId?: string
+): Promise<void> {
+  const { data: existingRules, error } = await supabase
+    .from('pricing_rules')
+    .select('id, day_type, start_minutes, end_minutes')
+    .eq('facility_id', facilityId)
+    .returns<
+      {
+        id: string;
+        day_type: DayType;
+        start_minutes: number;
+        end_minutes: number;
+      }[]
+    >();
+
+  if (error) {
+    console.error('[venue-admin-pricing] Overlap check query failed', {
+      operation: 'pricing_overlap_check',
+      code: error.code ?? 'unknown',
+      message: error.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to validate pricing rule overlaps.',
+      500
+    );
+  }
+
+  const conflict = (existingRules ?? []).some((r) => {
+    if (excludeRuleId && r.id === excludeRuleId) return false;
+    const dayMatches =
+      r.day_type === 'all' || dayType === 'all' || r.day_type === dayType;
+    if (!dayMatches) return false;
+    return Math.max(startMin, r.start_minutes) < Math.min(endMin, r.end_minutes);
+  });
+
+  if (conflict) {
+    throw new VenueAdminMutationError(
+      'This time window overlaps with an existing pricing rule for this facility and day schedule.',
+      409
+    );
+  }
+}
+
+export async function createVenueAdminPricingRule(
+  input: PricingRuleMutationInput
+): Promise<PricingRule> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+  const validated = validatePricingRuleInput(input);
+
+  const { data: facility, error: facError } = await supabase
+    .from('facilities')
+    .select('id, venue_id')
+    .eq('id', validated.facilityId)
+    .maybeSingle<{ id: string; venue_id: string }>();
+
+  if (facError) {
+    console.error('[venue-admin-pricing] Facility lookup error', {
+      operation: 'create_pricing_facility_lookup',
+      code: facError.code ?? 'unknown',
+      message: facError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to verify facility due to an unexpected server error.',
+      500
+    );
+  }
+  if (!facility) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+  if (
+    profile.role === 'venue_admin' &&
+    String(facility.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Cannot manage pricing rules for another venue.',
+      403
+    );
+  }
+
+  await assertNoOverlappingPricingRule(
+    supabase,
+    facility.id,
+    validated.dayType,
+    validated.startMin,
+    validated.endMin
+  );
+
+  const pricingInsert = supabase.from('pricing_rules') as unknown as {
+    insert: (values: {
+      venue_id: string;
+      facility_id: string;
+      day_type: DayType;
+      start_time: string;
+      end_time: string;
+      start_minutes: number;
+      end_minutes: number;
+      price_per_hour: number;
+    }) => {
+      select: (columns: string) => {
+        single: <T>() => Promise<{
+          data: T | null;
+          error: { message: string; code?: string } | null;
+        }>;
+      };
+    };
+  };
+
+  const { data, error } = await pricingInsert
+    .insert({
+      venue_id: facility.venue_id,
+      facility_id: facility.id,
+      day_type: validated.dayType,
+      start_time: validated.startTime,
+      end_time: validated.endTime,
+      start_minutes: validated.startMin,
+      end_minutes: validated.endMin,
+      price_per_hour: validated.pricePerHour,
+    })
+    .select(
+      'id, venue_id, facility_id, day_type, start_time, end_time, price_per_hour'
+    )
+    .single<PricingRuleRow>();
+
+  if (error || !data) {
+    if (error?.code === '23P01') {
+      throw new VenueAdminMutationError(
+        'This time window overlaps with an existing pricing rule.',
+        409
+      );
+    }
+    console.error('[venue-admin-pricing] Create pricing rule error', {
+      operation: 'create_pricing_rule',
+      code: error?.code ?? 'unknown',
+      message: error?.message ?? 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to create pricing rule due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapPricingRuleRow(data);
+}
+
+export async function updateVenueAdminPricingRule(
+  ruleId: string,
+  input: PricingRuleMutationInput
+): Promise<PricingRule> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+  if (!isValidUuid(ruleId)) {
+    throw new VenueAdminMutationError('Invalid ruleId parameter.', 400);
+  }
+
+  const validated = validatePricingRuleInput(input);
+
+  const { data: existingRule, error: ruleLookupError } = await supabase
+    .from('pricing_rules')
+    .select('id, venue_id, facility_id')
+    .eq('id', ruleId.trim())
+    .maybeSingle<{ id: string; venue_id: string; facility_id: string }>();
+
+  if (ruleLookupError) {
+    console.error('[venue-admin-pricing] Rule lookup error', {
+      operation: 'update_pricing_rule_lookup',
+      code: ruleLookupError.code ?? 'unknown',
+      message: ruleLookupError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to load pricing rule due to an unexpected server error.',
+      500
+    );
+  }
+  if (!existingRule) {
+    throw new VenueAdminMutationError('Pricing rule not found.', 404);
+  }
+  if (
+    profile.role === 'venue_admin' &&
+    String(existingRule.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Cannot modify pricing rules for another venue.',
+      403
+    );
+  }
+
+  const { data: facility, error: facError } = await supabase
+    .from('facilities')
+    .select('id, venue_id')
+    .eq('id', validated.facilityId)
+    .maybeSingle<{ id: string; venue_id: string }>();
+
+  if (facError) {
+    throw new VenueAdminMutationError(
+      'Unable to verify target facility.',
+      500
+    );
+  }
+  if (!facility) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+  if (String(facility.venue_id) !== String(existingRule.venue_id)) {
+    throw new VenueAdminMutationError(
+      'Cannot move a pricing rule to a facility in another venue.',
+      403
+    );
+  }
+
+  await assertNoOverlappingPricingRule(
+    supabase,
+    facility.id,
+    validated.dayType,
+    validated.startMin,
+    validated.endMin,
+    existingRule.id
+  );
+
+  const pricingUpdate = supabase.from('pricing_rules') as unknown as {
+    update: (values: {
+      facility_id: string;
+      day_type: DayType;
+      start_time: string;
+      end_time: string;
+      start_minutes: number;
+      end_minutes: number;
+      price_per_hour: number;
+    }) => {
+      eq: (col: string, val: string) => {
+        select: (columns: string) => {
+          single: <T>() => Promise<{
+            data: T | null;
+            error: { message: string; code?: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+
+  const { data: updated, error: updateError } = await pricingUpdate
+    .update({
+      facility_id: facility.id,
+      day_type: validated.dayType,
+      start_time: validated.startTime,
+      end_time: validated.endTime,
+      start_minutes: validated.startMin,
+      end_minutes: validated.endMin,
+      price_per_hour: validated.pricePerHour,
+    })
+    .eq('id', existingRule.id)
+    .select(
+      'id, venue_id, facility_id, day_type, start_time, end_time, price_per_hour'
+    )
+    .single<PricingRuleRow>();
+
+  if (updateError || !updated) {
+    if (updateError?.code === '23P01') {
+      throw new VenueAdminMutationError(
+        'This time window overlaps with an existing pricing rule.',
+        409
+      );
+    }
+    console.error('[venue-admin-pricing] Update pricing rule error', {
+      operation: 'update_pricing_rule',
+      code: updateError?.code ?? 'unknown',
+      message: updateError?.message ?? 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to update pricing rule due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapPricingRuleRow(updated);
+}
+
+export async function deleteVenueAdminPricingRule(
+  ruleId: string
+): Promise<{ id: string }> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+  if (!isValidUuid(ruleId)) {
+    throw new VenueAdminMutationError('Invalid ruleId parameter.', 400);
+  }
+
+  const { data: existingRule, error: ruleLookupError } = await supabase
+    .from('pricing_rules')
+    .select('id, venue_id')
+    .eq('id', ruleId.trim())
+    .maybeSingle<{ id: string; venue_id: string }>();
+
+  if (ruleLookupError) {
+    console.error('[venue-admin-pricing] Delete lookup error', {
+      operation: 'delete_pricing_rule_lookup',
+      code: ruleLookupError.code ?? 'unknown',
+      message: ruleLookupError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to load pricing rule due to an unexpected server error.',
+      500
+    );
+  }
+  if (!existingRule) {
+    throw new VenueAdminMutationError('Pricing rule not found.', 404);
+  }
+  if (
+    profile.role === 'venue_admin' &&
+    String(existingRule.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Cannot delete pricing rules for another venue.',
+      403
+    );
+  }
+
+  const { error: deleteError } = await supabase
+    .from('pricing_rules')
+    .delete()
+    .eq('id', existingRule.id);
+
+  if (deleteError) {
+    console.error('[venue-admin-pricing] Delete pricing rule error', {
+      operation: 'delete_pricing_rule',
+      code: deleteError.code ?? 'unknown',
+      message: deleteError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to delete pricing rule due to an unexpected server error.',
+      500
+    );
+  }
+
+  return { id: existingRule.id };
 }
 
 /**

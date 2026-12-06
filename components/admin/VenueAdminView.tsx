@@ -812,7 +812,12 @@ export default function VenueAdminView({
 
         {/* ================= TAB 3: PRICING RULES (SECTION 10) ================= */}
         {activeTab === 'pricing' && (
-          <PricingEditor venueId={selectedVenueId} />
+          <PricingEditor
+            venueId={activeVenueId}
+            facilities={venueFacilities}
+            pricingRules={liveData?.pricingRules ?? []}
+            onPricingChanged={refreshLiveDashboard}
+          />
         )}
 
         {/* ================= TAB 4: FACILITIES (SECTION 11) ================= */}

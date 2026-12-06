@@ -1,4 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createAdminClient } from '@/lib/supabase/server';
 import {
   isValidSriLankanMobile,
@@ -150,6 +150,80 @@ export async function getFacilitySlotAvailability(
   }));
 }
 
+function timeToMinutes(hhmm: string): number {
+  const [hStr, mStr = '0'] = hhmm.trim().split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  return h * 60 + m;
+}
+
+function getBookingDayType(bookingDate: string): 'weekday' | 'weekend' {
+  const [y, m, d] = bookingDate.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dow === 0 || dow === 6 ? 'weekend' : 'weekday';
+}
+
+export async function verifyFacilityPricingCoverage(
+  supabase: SupabaseClient<Record<string, unknown>>,
+  facilityId: string,
+  bookingDate: string,
+  startTime: string,
+  endTime: string
+): Promise<void> {
+  const startMin = timeToMinutes(startTime);
+  const rawEndMin = timeToMinutes(endTime);
+  const endMin = rawEndMin === 0 ? 1440 : rawEndMin;
+
+  if (endMin <= startMin) {
+    throw new Error('End time must be after start time.');
+  }
+
+  const dayType = getBookingDayType(bookingDate);
+
+  const [facRes, rulesRes] = await Promise.all([
+    supabase
+      .from('facilities')
+      .select('id, is_active, venues!inner(is_active)')
+      .eq('id', facilityId.trim())
+      .maybeSingle<{ id: string; is_active: boolean; venues: { is_active: boolean } }>(),
+    supabase
+      .from('pricing_rules')
+      .select('day_type, start_minutes, end_minutes')
+      .eq('facility_id', facilityId.trim())
+      .in('day_type', ['all', dayType])
+      .returns<{ day_type: string; start_minutes: number; end_minutes: number }[]>(),
+  ]);
+
+  if (facRes.error) {
+    throw new Error('Unable to verify facility pricing status.');
+  }
+  if (!facRes.data || !facRes.data.is_active || !facRes.data.venues?.is_active) {
+    throw new Error('Facility is unavailable or inactive.');
+  }
+
+  if (rulesRes.error) {
+    throw new Error('Unable to verify pricing rules for this facility.');
+  }
+
+  const rules = rulesRes.data ?? [];
+  if (rules.length === 0) {
+    throw new Error(
+      'Pricing is not configured for this facility. Please add a pricing rule first.'
+    );
+  }
+
+  for (let curr = startMin; curr < endMin; curr += 30) {
+    const covered = rules.some(
+      (r) => curr >= r.start_minutes && curr < r.end_minutes
+    );
+    if (!covered) {
+      throw new Error(
+        'Selected time window is not fully covered by an active pricing rule for this facility.'
+      );
+    }
+  }
+}
+
 export async function calculateBookingPrice(
   facilityId: string,
   bookingDate: string,
@@ -167,6 +241,14 @@ export async function calculateBookingPrice(
   }
 
   const supabase = createPublicBookingClient();
+  await verifyFacilityPricingCoverage(
+    supabase as unknown as SupabaseClient<Record<string, unknown>>,
+    facilityId,
+    bookingDate.trim(),
+    startTime,
+    endTime
+  );
+
   const { data, error } = await supabase.rpc('calculate_booking_price', {
     p_facility_id: facilityId.trim(),
     p_booking_date: bookingDate.trim(),
@@ -426,6 +508,14 @@ export async function createGuestBooking(
   }
 
   const supabase = createPublicBookingClient();
+  await verifyFacilityPricingCoverage(
+    supabase as unknown as SupabaseClient<Record<string, unknown>>,
+    input.facilityId,
+    input.bookingDate.trim(),
+    input.startTime,
+    input.endTime
+  );
+
   const { data, error } = await supabase.rpc('create_guest_booking', {
     p_facility_id: input.facilityId.trim(),
     p_verification_token: input.verificationToken.trim(),
