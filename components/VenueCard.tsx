@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { DEFAULT_VENUE_HERO_IMAGE } from '@/lib/supabase/mappers';
@@ -11,7 +11,6 @@ import {
   Star,
   Clock,
   Zap,
-  Info,
 } from 'lucide-react';
 
 interface VenueCardProps {
@@ -19,7 +18,6 @@ interface VenueCardProps {
 }
 
 export default function VenueCard({ venue }: VenueCardProps) {
-  const [bookingNotice, setBookingNotice] = useState(false);
   const imageSrc = venue.heroImage?.trim() || DEFAULT_VENUE_HERO_IMAGE;
   const venueHref = `/venues/${venue.slug || venue.id}`;
 
@@ -119,29 +117,15 @@ export default function VenueCard({ venue }: VenueCardProps) {
           >
             Details
           </Link>
-          <button
-            type="button"
-            onClick={() => setBookingNotice((prev) => !prev)}
-            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1 cursor-pointer"
+          <Link
+            href={venueHref}
+            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-md shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all flex items-center gap-1"
           >
             <Zap className="w-3.5 h-3.5 fill-slate-950" />
             <span>Book</span>
-          </button>
+          </Link>
         </div>
       </div>
-
-      {bookingNotice && (
-        <div className="mx-4 mb-4 sm:mx-5 sm:mb-5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 flex items-start gap-2">
-          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
-          <span>
-            Live online booking is being connected in the next phase. View{' '}
-            <Link href={venueHref} className="underline font-semibold text-white hover:text-emerald-300">
-              venue details
-            </Link>{' '}
-            or call {venue.phone} to reserve.
-          </span>
-        </div>
-      )}
 
     </div>
   );

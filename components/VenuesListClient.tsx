@@ -1,9 +1,11 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import VenueCard from '@/components/VenueCard';
 import {
+  ArrowLeft,
   Search,
   MapPin,
   Trophy,
@@ -106,7 +108,17 @@ export default function VenuesListClient({
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200 py-10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        
+
+        <div className="mb-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-white transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Home</span>
+          </Link>
+        </div>
+
         {/* Page Header */}
         <div className="mb-8">
           <div className="flex items-center gap-2 text-xs text-emerald-400 font-semibold mb-2">

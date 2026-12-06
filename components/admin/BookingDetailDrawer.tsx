@@ -22,13 +22,15 @@ interface BookingDetailDrawerProps {
   onClose: () => void;
   onUpdateStatus: (id: string, status: BookingStatus) => void;
   onUpdatePayment: (id: string, paymentStatus: PaymentCollectionStatus) => void;
+  actionsDisabledReason?: string;
 }
 
 export default function BookingDetailDrawer({
   booking,
   onClose,
   onUpdateStatus,
-  onUpdatePayment
+  onUpdatePayment,
+  actionsDisabledReason,
 }: BookingDetailDrawerProps) {
   if (!booking) return null;
 
@@ -153,19 +155,29 @@ export default function BookingDetailDrawer({
             Update Booking & Payment Status
           </span>
 
+          {actionsDisabledReason && (
+            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+              {actionsDisabledReason}
+            </div>
+          )}
+
           {/* Payment collection action */}
           {booking.paymentStatus === 'pending_at_venue' ? (
             <button
+              type="button"
+              disabled={Boolean(actionsDisabledReason)}
               onClick={() => onUpdatePayment(booking.id, 'collected_at_venue')}
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2"
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Banknote className="w-4 h-4" />
               <span>Record Payment Collected (LKR {booking.totalPrice.toLocaleString()})</span>
             </button>
           ) : (
             <button
+              type="button"
+              disabled={Boolean(actionsDisabledReason)}
               onClick={() => onUpdatePayment(booking.id, 'pending_at_venue')}
-              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors"
+              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               Revert Payment to &quot;Pending at Venue&quot;
             </button>
@@ -174,24 +186,30 @@ export default function BookingDetailDrawer({
           {/* Status Change Buttons */}
           <div className="grid grid-cols-3 gap-2">
             <button
+              type="button"
+              disabled={Boolean(actionsDisabledReason)}
               onClick={() => onUpdateStatus(booking.id, 'completed')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-emerald-600/30 text-emerald-400 hover:text-emerald-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1"
+              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-emerald-600/30 text-emerald-400 hover:text-emerald-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Completed</span>
             </button>
 
             <button
+              type="button"
+              disabled={Boolean(actionsDisabledReason)}
               onClick={() => onUpdateStatus(booking.id, 'no-show')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-amber-600/30 text-amber-400 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1"
+              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-amber-600/30 text-amber-400 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <AlertTriangle className="w-3.5 h-3.5" />
               <span>No-Show</span>
             </button>
 
             <button
+              type="button"
+              disabled={Boolean(actionsDisabledReason)}
               onClick={() => onUpdateStatus(booking.id, 'cancelled')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-rose-600/30 text-rose-400 hover:text-rose-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1"
+              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-rose-600/30 text-rose-400 hover:text-rose-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <XCircle className="w-3.5 h-3.5" />
               <span>Cancel</span>

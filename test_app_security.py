@@ -296,6 +296,48 @@ def test_application_security() -> None:
     else:
         errors.append("Check 23 FAILED: Potential OTP or session ID leakage detected in OTP routes or service.")
 
+    # 24. Server-Side Approved SMS Sender ID Enforcement (COURTLY only)
+    if (
+        "configuredSenderId !== 'COURTLY'" in otp_req_route
+        and "configuredSenderId !== 'COURTLY'" in bookings_ts
+        and "NotifyDEMO" not in otp_req_route
+    ):
+        tests_passed += 1
+        print("✔ Check 24: OTP request route and service strictly enforce approved COURTLY SMS_SENDER_ID.")
+    else:
+        errors.append("Check 24 FAILED: Missing strict server-side COURTLY SMS_SENDER_ID guard.")
+
+    # 25. LiveBookingModal API Wiring & Client Security Isolation
+    live_modal = Path("components/LiveBookingModal.tsx").read_text(encoding="utf-8")
+    if (
+        "/api/bookings/availability" in live_modal
+        and "/api/bookings/price" in live_modal
+        and "/api/bookings/otp/request" in live_modal
+        and "/api/bookings/otp/verify" in live_modal
+        and "/api/bookings/guest" in live_modal
+        and "response.status === 409" in live_modal
+        and "Asia/Colombo" in live_modal
+        and "useDemo" not in live_modal
+        and "SUPABASE_SERVICE_ROLE_KEY" not in live_modal
+        and "createAdminClient" not in live_modal
+    ):
+        tests_passed += 1
+        print("✔ Check 25: LiveBookingModal is wired to live booking APIs, handles 409 conflicts, and has zero DemoContext/service-role exposure.")
+    else:
+        errors.append("Check 25 FAILED: LiveBookingModal missing API wiring, 409 handling, or isolation.")
+
+    # 26. VenueDetailClient Live Modal Connection & Admin Modal Preservation
+    venue_detail = Path("components/VenueDetailClient.tsx").read_text(encoding="utf-8")
+    if (
+        "LiveBookingModal" in venue_detail
+        and "useDemo" not in venue_detail
+        and "openBookingModal" in venue_admin_view
+    ):
+        tests_passed += 1
+        print("✔ Check 26: VenueDetailClient uses LiveBookingModal while preserving admin walk-in BookingModal.")
+    else:
+        errors.append("Check 26 FAILED: VenueDetailClient or admin BookingModal preservation check failed.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")

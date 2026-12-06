@@ -1,11 +1,17 @@
 import React, { Suspense } from 'react';
 import Link from 'next/link';
+import { io } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
 import VenueAdminView, { type ServerAdminContext } from '@/components/admin/VenueAdminView';
+import {
+  getVenueAdminDashboardData,
+  type VenueAdminDashboardData,
+} from '@/lib/supabase/venueAdmin';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 
 async function VenueAdminServerGate() {
+  await io();
   const supabase = await createClient();
   const {
     data: { user },
@@ -96,7 +102,27 @@ async function VenueAdminServerGate() {
     email: user.email || '',
   };
 
-  return <VenueAdminView serverAdmin={serverAdmin} />;
+  let initialData: VenueAdminDashboardData | null = null;
+  let initialLoadError: string | null = null;
+
+  try {
+    initialData = await getVenueAdminDashboardData(
+      role === 'venue_admin' ? venueId : undefined
+    );
+  } catch (err) {
+    initialLoadError =
+      err instanceof Error
+        ? err.message
+        : 'Unable to load venue dashboard data from Supabase.';
+  }
+
+  return (
+    <VenueAdminView
+      serverAdmin={serverAdmin}
+      initialData={initialData}
+      initialLoadError={initialLoadError}
+    />
+  );
 }
 
 export default function VenueAdminPage() {

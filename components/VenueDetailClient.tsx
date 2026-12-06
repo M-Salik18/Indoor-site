@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
 import { DEFAULT_VENUE_HERO_IMAGE } from '@/lib/supabase/mappers';
+import LiveBookingModal from '@/components/LiveBookingModal';
 import type { Facility, PricingRule, Venue } from '@/types';
 import {
   MapPin,
@@ -31,7 +32,8 @@ export default function VenueDetailClient({
   pricingRules,
 }: VenueDetailClientProps) {
   const [selectedPhotoIndex, setSelectedPhotoIndex] = useState(0);
-  const [bookingNoticeTarget, setBookingNoticeTarget] = useState<string | null>(null);
+  const [isBookingOpen, setIsBookingOpen] = useState(false);
+  const [initialBookingFacilityId, setInitialBookingFacilityId] = useState<string | undefined>(undefined);
 
   const venueFacilities = useMemo(
     () => facilities.filter((f) => f.venueId === venue.id && f.isActive),
@@ -179,45 +181,16 @@ export default function VenueDetailClient({
             {/* Main Action Button */}
             <button
               type="button"
-              onClick={() =>
-                setBookingNoticeTarget((prev) =>
-                  prev === 'venue' ? null : 'venue'
-                )
-              }
+              onClick={() => {
+                setInitialBookingFacilityId(undefined);
+                setIsBookingOpen(true);
+              }}
               className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-lime-500 text-slate-950 font-black text-base shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 cursor-pointer"
             >
               <Zap className="w-5 h-5 fill-slate-950" />
               <span>Book a Turf or Court at {venue.name.split('–')[0].trim()}</span>
               <ChevronRight className="w-5 h-5" />
             </button>
-
-            {bookingNoticeTarget && (
-              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2.5">
-                <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-semibold text-amber-300">
-                    {bookingNoticeTarget === 'venue'
-                      ? 'Online booking is coming in the next phase'
-                      : `Online availability for ${bookingNoticeTarget} is coming in the next phase`}
-                  </p>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    Live slot reservations and OTP verification are being connected next. To reserve today, contact{' '}
-                    <a href={`tel:${venue.phone}`} className="underline text-emerald-300 font-semibold">
-                      {venue.phone}
-                    </a>
-                    {venue.email ? (
-                      <>
-                        {' '}or{' '}
-                        <a href={`mailto:${venue.email}`} className="underline text-emerald-300 font-semibold">
-                          {venue.email}
-                        </a>
-                      </>
-                    ) : null}
-                    .
-                  </p>
-                </div>
-              </div>
-            )}
 
           </div>
 
@@ -289,7 +262,10 @@ export default function VenueDetailClient({
                   <div className="pt-4 mt-4 border-t border-slate-900 flex items-center justify-between">
                     <button
                       type="button"
-                      onClick={() => setBookingNoticeTarget(fac.name)}
+                      onClick={() => {
+                        setInitialBookingFacilityId(fac.id);
+                        setIsBookingOpen(true);
+                      }}
                       className="w-full py-2 rounded-xl bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 font-bold text-xs border border-emerald-500/30 transition-all text-center flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <span>Check Availability</span>
@@ -404,6 +380,14 @@ export default function VenueDetailClient({
         </div>
 
       </div>
+
+      <LiveBookingModal
+        isOpen={isBookingOpen}
+        onClose={() => setIsBookingOpen(false)}
+        venue={venue}
+        facilities={venueFacilities}
+        initialFacilityId={initialBookingFacilityId}
+      />
     </div>
   );
 }

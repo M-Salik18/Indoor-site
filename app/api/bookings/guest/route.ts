@@ -74,7 +74,8 @@ export async function POST(request: Request) {
       lower.includes('sport') ||
       lower.includes('past') ||
       lower.includes('30-minute') ||
-      lower.includes('customer name')
+      lower.includes('customer name') ||
+      lower.includes('notes')
     ) {
       return NextResponse.json(
         { success: false, error: rawMessage },

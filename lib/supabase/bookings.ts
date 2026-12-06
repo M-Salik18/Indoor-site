@@ -233,7 +233,17 @@ export async function requestAndSendGuestOtp(
     };
   }
 
-  // Fail closed before issuing an OTP session if SMS gateway credentials are missing
+  // Fail closed before issuing an OTP session if SMS gateway credentials or approved sender ID are missing
+  const configuredSenderId = process.env.SMS_SENDER_ID?.trim();
+  if (!configuredSenderId || configuredSenderId !== 'COURTLY') {
+    return {
+      success: false,
+      error:
+        'Customer OTP verification is temporarily unavailable until the approved COURTLY SMS sender ID is configured.',
+      statusCode: 503,
+    };
+  }
+
   if (
     !process.env.SMS_GATEWAY_API_KEY?.trim() ||
     !process.env.SMS_GATEWAY_USER_ID?.trim()
@@ -410,6 +420,11 @@ export async function createGuestBooking(
     throw new Error('Start and end times must be aligned to 30-minute intervals (:00 or :30).');
   }
 
+  const trimmedNotes = input.notes?.trim() ?? '';
+  if (trimmedNotes.length > 200) {
+    throw new Error('Booking notes must be 200 characters or fewer.');
+  }
+
   const supabase = createPublicBookingClient();
   const { data, error } = await supabase.rpc('create_guest_booking', {
     p_facility_id: input.facilityId.trim(),
@@ -420,7 +435,7 @@ export async function createGuestBooking(
     p_booking_date: input.bookingDate.trim(),
     p_start_time: normalizeSqlTime(input.startTime),
     p_end_time: normalizeSqlTime(input.endTime),
-    p_notes: input.notes?.trim() || null,
+    p_notes: trimmedNotes || null,
   });
 
   if (error) {

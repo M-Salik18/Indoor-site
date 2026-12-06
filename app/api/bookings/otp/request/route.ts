@@ -28,6 +28,17 @@ export async function POST(request: Request) {
       );
     }
 
+    const configuredSenderId = process.env.SMS_SENDER_ID?.trim();
+    if (!configuredSenderId || configuredSenderId !== 'COURTLY') {
+      return NextResponse.json(
+        {
+          error:
+            'Customer OTP verification is temporarily unavailable until the approved COURTLY SMS sender ID is configured.',
+        },
+        { status: 503 }
+      );
+    }
+
     const result = await requestAndSendGuestOtp(phone);
     if (!result.success) {
       return NextResponse.json(

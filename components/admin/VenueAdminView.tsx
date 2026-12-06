@@ -4,7 +4,8 @@ import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useDemo } from '@/context/DemoContext';
 import { useAuth } from '@/context/AuthContext';
-import { DemoBooking, BookingStatus, PaymentCollectionStatus } from '@/types';
+import type { VenueAdminDashboardData } from '@/lib/supabase/venueAdmin';
+import { DemoBooking } from '@/types';
 import BookingDetailDrawer from '@/components/admin/BookingDetailDrawer';
 import PricingEditor from '@/components/admin/PricingEditor';
 import FacilityManager from '@/components/admin/FacilityManager';
@@ -15,22 +16,17 @@ import {
   Calendar,
   DollarSign,
   Clock,
-  CheckCircle2,
-  XCircle,
-  AlertTriangle,
-  Sliders,
   Layers,
   Settings,
-  Filter,
   Eye,
-  Banknote,
-  ShieldCheck,
-  Sparkles,
   Phone,
   User,
   Plus,
   LogOut,
-  Shield
+  Shield,
+  AlertCircle,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 
 export interface ServerAdminContext {
@@ -42,18 +38,22 @@ export interface ServerAdminContext {
   email: string;
 }
 
-export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAdminContext }) {
+export default function VenueAdminView({
+  serverAdmin,
+  initialData = null,
+  initialLoadError = null,
+}: {
+  serverAdmin?: ServerAdminContext;
+  initialData?: VenueAdminDashboardData | null;
+  initialLoadError?: string | null;
+}) {
   const router = useRouter();
   const { signOut, profile: authProfile, user: authUser } = useAuth();
-  const {
-    venues,
-    facilities,
-    bookings,
-    subscriptions,
-    updateBookingStatus,
-    updatePaymentStatus,
-    openBookingModal,
-  } = useDemo();
+  const { openBookingModal } = useDemo();
+
+  const [liveData, setLiveData] = useState<VenueAdminDashboardData | null>(initialData);
+  const [loadError, setLoadError] = useState<string | null>(initialLoadError);
+  const [isSwitchingVenue, setIsSwitchingVenue] = useState(false);
 
   const effectiveRole = serverAdmin?.role || authProfile?.role;
   const effectiveVenueId = serverAdmin?.venueId ?? authProfile?.venueId ?? null;
@@ -66,8 +66,10 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
   const lockedVenueId = isVenueAdmin ? effectiveVenueId : null;
 
   // Selected venue in admin (controllable only by super_admin)
-  const [selectedVenueId, setSelectedVenueId] = useState<string>('venue-axion');
-  const activeVenueId = isVenueAdmin ? (lockedVenueId ?? '') : (isSuperAdmin ? selectedVenueId : '');
+  const [selectedVenueId, setSelectedVenueId] = useState<string>(
+    initialData?.venue?.id ?? ''
+  );
+  const activeVenueId = isVenueAdmin ? (lockedVenueId ?? '') : (isSuperAdmin ? (liveData?.venue?.id ?? selectedVenueId) : '');
 
   const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'pricing' | 'facilities' | 'settings'>('overview');
 
@@ -79,16 +81,27 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
   // Selected booking for drawer inspection
   const [inspectedBooking, setInspectedBooking] = useState<DemoBooking | null>(null);
 
-  const currentVenue = activeVenueId ? venues.find(v => v.id === activeVenueId) : undefined;
-  const venueFacilities = activeVenueId ? facilities.filter(f => f.venueId === activeVenueId) : [];
+  const currentVenue = liveData?.venue ?? undefined;
+  const availableVenues = liveData?.availableVenues ?? [];
+  const venueFacilities = useMemo(
+    () => (liveData?.facilities ?? []).filter((f) => f.venueId === activeVenueId),
+    [liveData?.facilities, activeVenueId]
+  );
 
   // All bookings for this venue
   const venueBookings = useMemo(() => {
-    return bookings.filter(b => b.venueId === activeVenueId);
-  }, [bookings, activeVenueId]);
+    return (liveData?.bookings ?? []).filter((b) => b.venueId === activeVenueId);
+  }, [liveData?.bookings, activeVenueId]);
 
-  // Today's date string (deterministic for prerender)
-  const [todayStr] = useState(() => new Date().toISOString().split('T')[0]);
+  // Today's date string in Asia/Colombo
+  const [todayStr] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Colombo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date())
+  );
 
   // Calculated metrics
   const todayBookings = venueBookings.filter(b => b.date === todayStr);
@@ -100,11 +113,41 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
     .filter(b => b.status !== 'cancelled')
     .reduce((sum, b) => sum + b.totalPrice, 0);
 
-  const venueSubscription = subscriptions.find(s => s.venueId === activeVenueId);
-  const monthlyPrice = venueSubscription?.monthlyPrice || 10000;
-  const subscriptionPlan = venueSubscription?.planName || 'Standard Venue Monthly';
-  const subscriptionStatus = venueSubscription?.status || 'active';
-  const nextDueDate = venueSubscription?.nextBillingDate || '1st of next month';
+  const venueSubscription = liveData?.subscription ?? null;
+  const monthlyPrice = venueSubscription?.monthlyPrice ?? 10000;
+  const subscriptionPlan = venueSubscription?.planName ?? 'Standard Venue Monthly';
+  const subscriptionStatus = venueSubscription?.status ?? 'not_configured';
+  const nextDueDate = venueSubscription?.nextBillingDate ?? '—';
+
+  const handleSwitchVenue = async (nextVenueId: string) => {
+    if (!isSuperAdmin || !nextVenueId) return;
+    setSelectedVenueId(nextVenueId);
+    setIsSwitchingVenue(true);
+    setLoadError(null);
+    setInspectedBooking(null);
+    setFilterFacilityId('all');
+
+    try {
+      const response = await fetch(
+        `/api/admin/venue-dashboard?venueId=${encodeURIComponent(nextVenueId)}`,
+        { cache: 'no-store' }
+      );
+      const data = (await response.json().catch(() => null)) as
+        | (VenueAdminDashboardData & { error?: string })
+        | null;
+
+      if (!response.ok || !data || data.error) {
+        setLoadError(data?.error || 'Unable to load the selected venue.');
+        return;
+      }
+
+      setLiveData(data);
+    } catch {
+      setLoadError('Network error while switching venues.');
+    } finally {
+      setIsSwitchingVenue(false);
+    }
+  };
 
   // Filtered bookings for the table
   const displayedBookings = useMemo(() => {
@@ -115,6 +158,30 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
       return true;
     });
   }, [venueBookings, filterFacilityId, filterStatus, filterDate]);
+
+  if (loadError && !currentVenue) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-center text-slate-200">
+        <div className="max-w-md w-full bg-slate-900 border border-rose-500/30 rounded-3xl p-8 space-y-5 shadow-2xl">
+          <div className="w-16 h-16 rounded-2xl bg-rose-500/10 border border-rose-500/30 mx-auto flex items-center justify-center text-rose-400">
+            <AlertCircle className="w-8 h-8" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-white">Unable to Load Venue Dashboard</h1>
+            <p className="text-xs text-slate-400 mt-2 leading-relaxed">{loadError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => router.refresh()}
+            className="w-full py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition-colors flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Retry</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   // Fail closed if role is unauthorized or venue_admin lacks a valid assigned venue
   if ((!isVenueAdmin && !isSuperAdmin) || (isVenueAdmin && !lockedVenueId) || !currentVenue) {
@@ -224,20 +291,24 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
                   <span>Super Admin</span>
                 </Link>
 
-                <div className="relative">
+                <div className="relative flex items-center gap-2">
                   <label htmlFor="venue-switcher-select" className="sr-only">Switch Venue</label>
                   <select
                     id="venue-switcher-select"
                     value={activeVenueId}
-                    onChange={(e) => setSelectedVenueId(e.target.value)}
-                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500 font-semibold"
+                    disabled={isSwitchingVenue}
+                    onChange={(e) => void handleSwitchVenue(e.target.value)}
+                    className="bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500 font-semibold disabled:opacity-50"
                   >
-                    {venues.map((v) => (
+                    {availableVenues.map((v) => (
                       <option key={v.id} value={v.id}>
                         Switch to: {v.name}
                       </option>
                     ))}
                   </select>
+                  {isSwitchingVenue && (
+                    <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
+                  )}
                 </div>
               </div>
             )}
@@ -251,6 +322,13 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
             </button>
           </div>
         </div>
+
+        {loadError && (
+          <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{loadError}</span>
+          </div>
+        )}
 
         {/* Navigation Tabs Bar */}
         <div className="flex items-center gap-1.5 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto">
@@ -385,7 +463,11 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-                {venueFacilities.map((fac) => {
+                {venueFacilities.length === 0 ? (
+                  <div className="col-span-full p-6 rounded-2xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-400">
+                    No facilities configured for this venue yet.
+                  </div>
+                ) : venueFacilities.map((fac) => {
                   const facTodayBookings = todayBookings.filter(b => b.facilityId === fac.id);
                   return (
                     <div key={fac.id} className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
@@ -524,7 +606,13 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/80">
-                    {displayedBookings.map((b) => (
+                    {displayedBookings.length === 0 ? (
+                      <tr>
+                        <td colSpan={8} className="py-10 px-4 text-center text-xs text-slate-400">
+                          No reservations found for the selected filters.
+                        </td>
+                      </tr>
+                    ) : displayedBookings.map((b) => (
                       <tr key={b.id} className="hover:bg-slate-950/40">
 
                         {/* Ref # */}
@@ -623,18 +711,9 @@ export default function VenueAdminView({ serverAdmin }: { serverAdmin?: ServerAd
       <BookingDetailDrawer
         booking={inspectedBooking}
         onClose={() => setInspectedBooking(null)}
-        onUpdateStatus={(id, status) => {
-          updateBookingStatus(id, status);
-          if (inspectedBooking && inspectedBooking.id === id) {
-            setInspectedBooking({ ...inspectedBooking, status });
-          }
-        }}
-        onUpdatePayment={(id, paymentStatus) => {
-          updatePaymentStatus(id, paymentStatus);
-          if (inspectedBooking && inspectedBooking.id === id) {
-            setInspectedBooking({ ...inspectedBooking, paymentStatus });
-          }
-        }}
+        onUpdateStatus={() => {}}
+        onUpdatePayment={() => {}}
+        actionsDisabledReason="Status updates and payment collection are read-only in Batch 1 and will be enabled in Batches 2 & 4."
       />
 
     </div>

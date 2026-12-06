@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useDemo } from '@/context/DemoContext';
@@ -19,8 +19,14 @@ export default function Navbar() {
   const router = useRouter();
   const { theme, toggleTheme } = useDemo();
   const { user, profile, isLoading, signOut } = useAuth();
+  const [hasMounted, setHasMounted] = useState(false);
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
 
   const isAdmin =
+    hasMounted &&
     !isLoading &&
     !!user &&
     (profile?.role === 'super_admin' || profile?.role === 'venue_admin');
@@ -57,7 +63,7 @@ export default function Navbar() {
               )}
             </button>
 
-            {isAdmin && profile ? (
+            {!hasMounted ? null : isAdmin && profile ? (
               <div className="flex items-center gap-1.5 sm:gap-2 pl-2 sm:pl-3 border-l border-slate-800">
                 <Link
                   href={profile.role === 'super_admin' ? '/admin/super' : '/admin/venue'}
