@@ -1,28 +1,30 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { DemoBooking, BookingStatus, PaymentCollectionStatus } from '@/types';
 import { 
   X, 
-  Calendar, 
-  Clock, 
-  MapPin, 
   User, 
   Phone, 
-  CreditCard, 
   CheckCircle2, 
   XCircle, 
   AlertTriangle,
   Banknote,
-  ShieldCheck
+  ShieldCheck,
+  Loader2
 } from 'lucide-react';
 
 interface BookingDetailDrawerProps {
   booking: DemoBooking | null;
   onClose: () => void;
-  onUpdateStatus: (id: string, status: BookingStatus) => void;
+  onUpdateStatus: (id: string, status: BookingStatus, reason?: string) => void | Promise<void>;
   onUpdatePayment: (id: string, paymentStatus: PaymentCollectionStatus) => void;
   actionsDisabledReason?: string;
+  paymentDisabledReason?: string;
+  isMutatingStatus?: boolean;
+  mutationError?: string | null;
+  mutationSuccess?: string | null;
+  mutationWarning?: string | null;
 }
 
 export default function BookingDetailDrawer({
@@ -31,8 +33,24 @@ export default function BookingDetailDrawer({
   onUpdateStatus,
   onUpdatePayment,
   actionsDisabledReason,
+  paymentDisabledReason,
+  isMutatingStatus = false,
+  mutationError = null,
+  mutationSuccess = null,
+  mutationWarning = null,
 }: BookingDetailDrawerProps) {
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+
+  useEffect(() => {
+    setShowCancelConfirm(false);
+    setCancelReason('');
+  }, [booking?.id, booking?.status]);
+
   if (!booking) return null;
+
+  const statusActionsLocked = Boolean(actionsDisabledReason) || isMutatingStatus || booking.status !== 'confirmed';
+  const paymentActionLocked = Boolean(actionsDisabledReason) || Boolean(paymentDisabledReason) || isMutatingStatus;
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden bg-slate-950/70 backdrop-blur-sm flex justify-end animate-in fade-in duration-150">
@@ -161,11 +179,35 @@ export default function BookingDetailDrawer({
             </div>
           )}
 
+          {mutationError && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-300">
+              {mutationError}
+            </div>
+          )}
+
+          {mutationSuccess && (
+            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-300">
+              {mutationSuccess}
+            </div>
+          )}
+
+          {mutationWarning && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+              {mutationWarning}
+            </div>
+          )}
+
+          {paymentDisabledReason && !actionsDisabledReason && (
+            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+              {paymentDisabledReason}
+            </div>
+          )}
+
           {/* Payment collection action */}
           {booking.paymentStatus === 'pending_at_venue' ? (
             <button
               type="button"
-              disabled={Boolean(actionsDisabledReason)}
+              disabled={paymentActionLocked}
               onClick={() => onUpdatePayment(booking.id, 'collected_at_venue')}
               className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -175,7 +217,7 @@ export default function BookingDetailDrawer({
           ) : (
             <button
               type="button"
-              disabled={Boolean(actionsDisabledReason)}
+              disabled={paymentActionLocked}
               onClick={() => onUpdatePayment(booking.id, 'pending_at_venue')}
               className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
@@ -183,38 +225,99 @@ export default function BookingDetailDrawer({
             </button>
           )}
 
-          {/* Status Change Buttons */}
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              disabled={Boolean(actionsDisabledReason)}
-              onClick={() => onUpdateStatus(booking.id, 'completed')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-emerald-600/30 text-emerald-400 hover:text-emerald-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Completed</span>
-            </button>
+          {booking.status !== 'confirmed' && (
+            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+              This booking is <strong className="text-slate-200">{booking.status}</strong> and can no longer be changed.
+            </div>
+          )}
 
-            <button
-              type="button"
-              disabled={Boolean(actionsDisabledReason)}
-              onClick={() => onUpdateStatus(booking.id, 'no-show')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-amber-600/30 text-amber-400 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <AlertTriangle className="w-3.5 h-3.5" />
-              <span>No-Show</span>
-            </button>
+          {showCancelConfirm && booking.status === 'confirmed' ? (
+            <div className="p-3 rounded-xl bg-rose-950/30 border border-rose-500/30 space-y-2.5">
+              <label htmlFor="booking-cancel-reason" className="block text-[11px] font-semibold text-rose-200">
+                Cancellation Reason (optional)
+              </label>
+              <input
+                id="booking-cancel-reason"
+                type="text"
+                maxLength={300}
+                disabled={isMutatingStatus}
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="e.g. Customer requested reschedule"
+                className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-rose-500 disabled:opacity-50"
+              />
+              <p className="text-[10px] text-slate-400">
+                Leave blank to use the default cancellation reason.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={statusActionsLocked}
+                  onClick={() => onUpdateStatus(booking.id, 'cancelled', cancelReason)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  {isMutatingStatus ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <XCircle className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isMutatingStatus ? 'Cancelling...' : 'Confirm Cancellation'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isMutatingStatus}
+                  onClick={() => {
+                    setShowCancelConfirm(false);
+                    setCancelReason('');
+                  }}
+                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-colors disabled:opacity-40"
+                >
+                  Back
+                </button>
+              </div>
+            </div>
+          ) : (
+            /* Status Change Buttons */
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                disabled={statusActionsLocked}
+                onClick={() => onUpdateStatus(booking.id, 'completed')}
+                className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-emerald-600/30 text-emerald-400 hover:text-emerald-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isMutatingStatus ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                <span>Completed</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={Boolean(actionsDisabledReason)}
-              onClick={() => onUpdateStatus(booking.id, 'cancelled')}
-              className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-rose-600/30 text-rose-400 hover:text-rose-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <XCircle className="w-3.5 h-3.5" />
-              <span>Cancel</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                disabled={statusActionsLocked}
+                onClick={() => onUpdateStatus(booking.id, 'no-show')}
+                className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-amber-600/30 text-amber-400 hover:text-amber-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isMutatingStatus ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                )}
+                <span>No-Show</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={statusActionsLocked}
+                onClick={() => setShowCancelConfirm(true)}
+                className="py-2 px-2 rounded-xl bg-slate-800 hover:bg-rose-600/30 text-rose-400 hover:text-rose-300 border border-slate-700 text-xs font-semibold transition-colors flex items-center justify-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <XCircle className="w-3.5 h-3.5" />
+                <span>Cancel</span>
+              </button>
+            </div>
+          )}
 
           <button
             onClick={onClose}

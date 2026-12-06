@@ -2,11 +2,13 @@
 
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
-import { useDemo } from '@/context/DemoContext';
 import { useAuth } from '@/context/AuthContext';
 import type { VenueAdminDashboardData } from '@/lib/supabase/venueAdmin';
-import { DemoBooking } from '@/types';
+import { DemoBooking, type BookingStatus } from '@/types';
 import BookingDetailDrawer from '@/components/admin/BookingDetailDrawer';
+import LiveAdminBookingModal, {
+  type CreatedAdminBookingSummary,
+} from '@/components/admin/LiveAdminBookingModal';
 import PricingEditor from '@/components/admin/PricingEditor';
 import FacilityManager from '@/components/admin/FacilityManager';
 import VenueSettingsEditor from '@/components/admin/VenueSettingsEditor';
@@ -49,7 +51,7 @@ export default function VenueAdminView({
 }) {
   const router = useRouter();
   const { signOut, profile: authProfile, user: authUser } = useAuth();
-  const { openBookingModal } = useDemo();
+  const [isCreateBookingOpen, setIsCreateBookingOpen] = useState(false);
 
   const [liveData, setLiveData] = useState<VenueAdminDashboardData | null>(initialData);
   const [loadError, setLoadError] = useState<string | null>(initialLoadError);
@@ -80,6 +82,10 @@ export default function VenueAdminView({
 
   // Selected booking for drawer inspection
   const [inspectedBooking, setInspectedBooking] = useState<DemoBooking | null>(null);
+  const [isMutatingStatus, setIsMutatingStatus] = useState(false);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [mutationSuccess, setMutationSuccess] = useState<string | null>(null);
+  const [mutationWarning, setMutationWarning] = useState<string | null>(null);
 
   const currentVenue = liveData?.venue ?? undefined;
   const availableVenues = liveData?.availableVenues ?? [];
@@ -146,6 +152,114 @@ export default function VenueAdminView({
       setLoadError('Network error while switching venues.');
     } finally {
       setIsSwitchingVenue(false);
+    }
+  };
+
+  const refreshLiveDashboard = async (): Promise<VenueAdminDashboardData | null> => {
+    const query =
+      isSuperAdmin && activeVenueId
+        ? `?venueId=${encodeURIComponent(activeVenueId)}`
+        : '';
+    const response = await fetch(`/api/admin/venue-dashboard${query}`, {
+      cache: 'no-store',
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const refreshed = (await response.json()) as VenueAdminDashboardData;
+    setLiveData(refreshed);
+    return refreshed;
+  };
+
+  const handleAdminBookingCreated = async (
+    created: CreatedAdminBookingSummary
+  ) => {
+    setFilterFacilityId('all');
+    setFilterStatus('all');
+    setFilterDate('');
+    const refreshed = await refreshLiveDashboard().catch(() => null);
+    if (!refreshed) {
+      setLoadError(
+        `Booking ${created.bookingRef} was created, but refreshing the dashboard failed. Please reload to view the latest ledger.`
+      );
+    }
+  };
+
+  const handleUpdateBookingStatus = async (
+    bookingId: string,
+    nextStatus: BookingStatus,
+    reason?: string
+  ) => {
+    if (isMutatingStatus) return;
+    if (
+      nextStatus !== 'completed' &&
+      nextStatus !== 'no-show' &&
+      nextStatus !== 'cancelled'
+    ) {
+      setMutationError('Unsupported booking status transition.');
+      return;
+    }
+
+    setIsMutatingStatus(true);
+    setMutationError(null);
+    setMutationSuccess(null);
+    setMutationWarning(null);
+
+    try {
+      const endpoint =
+        nextStatus === 'cancelled'
+          ? `/api/admin/bookings/${encodeURIComponent(bookingId)}/cancel`
+          : `/api/admin/bookings/${encodeURIComponent(bookingId)}/status`;
+
+      const response = await fetch(endpoint, {
+        method: nextStatus === 'cancelled' ? 'POST' : 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          nextStatus === 'cancelled' ? { reason } : { status: nextStatus }
+        ),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        booking?: { id: string; status: BookingStatus };
+      };
+
+      if (!response.ok) {
+        setMutationError(payload.error || 'Failed to update booking status.');
+        return;
+      }
+
+      const refreshed = await refreshLiveDashboard().catch(() => null);
+      if (refreshed) {
+        const updatedMatch = refreshed.bookings.find((b) => b.id === bookingId) ?? null;
+        setInspectedBooking(updatedMatch);
+      } else {
+        setLiveData((prev) =>
+          prev
+            ? {
+                ...prev,
+                bookings: prev.bookings.map((b) =>
+                  b.id === bookingId ? { ...b, status: nextStatus } : b
+                ),
+              }
+            : prev
+        );
+        setInspectedBooking((prev) =>
+          prev && prev.id === bookingId ? { ...prev, status: nextStatus } : prev
+        );
+        setMutationWarning(
+          'The booking update succeeded, but refreshing the dashboard failed. Some dashboard totals or lists may be outdated until you reload.'
+        );
+      }
+
+      setMutationSuccess(
+        payload.message || `Booking status updated to ${nextStatus}.`
+      );
+    } catch {
+      setMutationError('Network error while updating booking status.');
+    } finally {
+      setIsMutatingStatus(false);
     }
   };
 
@@ -249,7 +363,7 @@ export default function VenueAdminView({
                 {currentVenue.name}
               </h1>
               <p className="text-xs text-slate-400 mt-0.5">
-                {venueFacilities.length} active facilities • Contact: {currentVenue.phone}
+                {venueFacilities.filter((f) => f.isActive).length} active facilities • Contact: {currentVenue.phone}
               </p>
             </div>
           </div>
@@ -314,7 +428,8 @@ export default function VenueAdminView({
             )}
 
             <button
-              onClick={() => openBookingModal(activeVenueId, undefined, true)}
+              type="button"
+              onClick={() => setIsCreateBookingOpen(true)}
               className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs shadow-md shadow-emerald-500/20 transition-all flex items-center gap-1.5"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -672,7 +787,12 @@ export default function VenueAdminView({
                         {/* Actions */}
                         <td className="py-3.5 px-4 text-right">
                           <button
-                            onClick={() => setInspectedBooking(b)}
+                            onClick={() => {
+                              setMutationError(null);
+                              setMutationSuccess(null);
+                              setMutationWarning(null);
+                              setInspectedBooking(b);
+                            }}
                             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white text-xs font-semibold transition-colors inline-flex items-center gap-1"
                           >
                             <Eye className="w-3.5 h-3.5" />
@@ -697,7 +817,12 @@ export default function VenueAdminView({
 
         {/* ================= TAB 4: FACILITIES (SECTION 11) ================= */}
         {activeTab === 'facilities' && (
-          <FacilityManager venueId={selectedVenueId} />
+          <FacilityManager
+            venueId={activeVenueId}
+            facilities={venueFacilities}
+            isSuperAdmin={isSuperAdmin}
+            onFacilitiesChanged={refreshLiveDashboard}
+          />
         )}
 
         {/* ================= TAB 5: VENUE SETTINGS (SECTION 11) ================= */}
@@ -707,13 +832,31 @@ export default function VenueAdminView({
 
       </div>
 
+      {/* Live Admin Walk-in / Phone Booking Modal */}
+      <LiveAdminBookingModal
+        isOpen={isCreateBookingOpen}
+        onClose={() => setIsCreateBookingOpen(false)}
+        venue={currentVenue}
+        facilities={venueFacilities}
+        onBookingCreated={handleAdminBookingCreated}
+      />
+
       {/* Booking Detail Drawer Modal */}
       <BookingDetailDrawer
         booking={inspectedBooking}
-        onClose={() => setInspectedBooking(null)}
-        onUpdateStatus={() => {}}
+        onClose={() => {
+          setInspectedBooking(null);
+          setMutationError(null);
+          setMutationSuccess(null);
+          setMutationWarning(null);
+        }}
+        onUpdateStatus={handleUpdateBookingStatus}
         onUpdatePayment={() => {}}
-        actionsDisabledReason="Status updates and payment collection are read-only in Batch 1 and will be enabled in Batches 2 & 4."
+        paymentDisabledReason="Payment collection will be enabled in Batch 4."
+        isMutatingStatus={isMutatingStatus}
+        mutationError={mutationError}
+        mutationSuccess={mutationSuccess}
+        mutationWarning={mutationWarning}
       />
 
     </div>

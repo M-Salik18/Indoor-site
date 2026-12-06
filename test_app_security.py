@@ -326,17 +326,22 @@ def test_application_security() -> None:
     else:
         errors.append("Check 25 FAILED: LiveBookingModal missing API wiring, 409 handling, or isolation.")
 
-    # 26. VenueDetailClient Live Modal Connection & Admin Modal Preservation
+    # 26. VenueDetailClient & VenueAdminView Live Modal Connection
     venue_detail = Path("components/VenueDetailClient.tsx").read_text(encoding="utf-8")
+    live_admin_modal = Path("components/admin/LiveAdminBookingModal.tsx").read_text(encoding="utf-8")
     if (
         "LiveBookingModal" in venue_detail
         and "useDemo" not in venue_detail
-        and "openBookingModal" in venue_admin_view
+        and "LiveAdminBookingModal" in venue_admin_view
+        and "useDemo" not in venue_admin_view
+        and "/api/admin/bookings" in live_admin_modal
+        and "useDemo" not in live_admin_modal
+        and "createAdminClient" not in live_admin_modal
     ):
         tests_passed += 1
-        print("✔ Check 26: VenueDetailClient uses LiveBookingModal while preserving admin walk-in BookingModal.")
+        print("✔ Check 26: VenueDetailClient and VenueAdminView use live booking modals without DemoContext.")
     else:
-        errors.append("Check 26 FAILED: VenueDetailClient or admin BookingModal preservation check failed.")
+        errors.append("Check 26 FAILED: Live booking modal connection or DemoContext isolation check failed.")
 
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")

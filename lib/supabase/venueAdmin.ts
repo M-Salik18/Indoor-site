@@ -1,5 +1,14 @@
 import { createClient } from '@/lib/supabase/server';
 import {
+  isValidBookingDate,
+  isValidSlotTime,
+  isValidUuid,
+} from '@/lib/supabase/bookings';
+import {
+  isValidSriLankanMobile,
+  normalizeSriLankanPhone,
+} from '@/lib/sms/sender';
+import {
   mapFacilityRow,
   mapVenueRow,
   type FacilityRow,
@@ -111,6 +120,88 @@ export class VenueAdminAuthError extends Error {
     super(message);
     this.statusCode = statusCode;
   }
+}
+
+export class VenueAdminMutationError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+async function requireAuthenticatedAdmin() {
+  const supabase = await createClient();
+
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser();
+
+  if (userError || !user) {
+    throw new VenueAdminAuthError('Authentication required.', 401);
+  }
+
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('id, full_name, phone, role, venue_id')
+    .eq('id', user.id)
+    .maybeSingle<ProfileAuthRow>();
+
+  if (profileError || !profile) {
+    throw new VenueAdminAuthError('Administrator profile not found.', 403);
+  }
+
+  if (profile.role !== 'venue_admin' && profile.role !== 'super_admin') {
+    throw new VenueAdminAuthError('Unauthorized role.', 403);
+  }
+
+  if (profile.role === 'venue_admin' && !profile.venue_id) {
+    throw new VenueAdminAuthError(
+      'Venue administrator account is not linked to a venue.',
+      403
+    );
+  }
+
+  return { supabase, user, profile };
+}
+
+function mapBookingMutationRpcError(
+  operation: 'admin_update_booking_status' | 'cancel_booking',
+  error: { message: string; code?: string }
+): VenueAdminMutationError {
+  const normalized = (error.message || '').trim();
+  const lower = normalized.toLowerCase();
+
+  if (lower.includes('not found')) {
+    return new VenueAdminMutationError('Booking not found.', 404);
+  }
+  if (
+    lower.includes('access denied') ||
+    lower.includes('tenant violation') ||
+    lower.includes('do not have permission')
+  ) {
+    return new VenueAdminMutationError(normalized, 403);
+  }
+  if (
+    lower.includes('cannot change status') ||
+    lower.includes('cannot cancel') ||
+    lower.includes('invalid status transition') ||
+    lower.includes('already started')
+  ) {
+    return new VenueAdminMutationError(normalized, 409);
+  }
+
+  console.error('[venue-admin-booking] Unexpected RPC error', {
+    operation,
+    code: error.code ?? 'unknown',
+    message: normalized || 'Unknown database error',
+  });
+
+  return new VenueAdminMutationError(
+    'Unable to update booking status due to an unexpected server error.',
+    500
+  );
 }
 
 /**
@@ -303,5 +394,845 @@ export async function getVenueAdminDashboardData(
     bookings,
     subscription,
   };
+}
+
+export type AdminMutableBookingStatus = 'completed' | 'no-show';
+
+export interface BookingMutationResult {
+  id: string;
+  bookingRef: string;
+  status: BookingStatus;
+  venueId: string;
+}
+
+function parseRpcBookingResult(data: unknown): BookingMutationResult {
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+
+  if (!row.id || !row.status) {
+    throw new VenueAdminMutationError(
+      'Unexpected response from booking status update.',
+      500
+    );
+  }
+
+  return {
+    id: String(row.id),
+    bookingRef: String(row.booking_ref ?? ''),
+    status: normalizeBookingStatus(String(row.status)),
+    venueId: String(row.venue_id ?? ''),
+  };
+}
+
+type BookingRpcInvoker = (
+  fn:
+    | 'admin_update_booking_status'
+    | 'cancel_booking'
+    | 'create_admin_booking',
+  args: Record<string, unknown>
+) => Promise<{ data: unknown; error: { message: string; code?: string } | null }>;
+
+export type AdminBookingSource = 'venue_admin_walkin' | 'venue_admin_phone';
+
+export interface CreateAdminBookingInput {
+  facilityId: string;
+  customerName: string;
+  customerMobile: string;
+  sport: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  bookingSource?: AdminBookingSource;
+  notes?: string;
+}
+
+export interface CreatedAdminBooking {
+  id: string;
+  bookingRef: string;
+  venueId: string;
+  facilityId: string;
+  customerName: string;
+  customerMobile: string;
+  sport: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  durationHours: number;
+  hourlyRate: number;
+  totalPrice: number;
+  status: BookingStatus;
+  paymentStatus: PaymentCollectionStatus;
+  createdAt: string;
+  notes?: string;
+}
+
+function normalizeSqlTime(value: string): string {
+  const trimmed = value.trim();
+  return trimmed.length === 5 ? `${trimmed}:00` : trimmed;
+}
+
+function mapCreateBookingRpcError(error: {
+  message: string;
+  code?: string;
+}): VenueAdminMutationError {
+  const normalized = (error.message || '').trim();
+  const lower = normalized.toLowerCase();
+
+  if (lower.includes('not found')) {
+    return new VenueAdminMutationError(normalized, 404);
+  }
+  if (
+    lower.includes('access denied') ||
+    lower.includes('tenant violation') ||
+    lower.includes('do not have permission')
+  ) {
+    return new VenueAdminMutationError(normalized, 403);
+  }
+  if (
+    error.code === '23P01' ||
+    lower.includes('overlap') ||
+    lower.includes('conflict') ||
+    lower.includes('already booked') ||
+    lower.includes('permanent booking') ||
+    lower.includes('inactive') ||
+    lower.includes('no_overlapping_court_reservations')
+  ) {
+    return new VenueAdminMutationError(
+      normalized || 'The selected time slot is no longer available.',
+      409
+    );
+  }
+  if (
+    lower.includes('required') ||
+    lower.includes('past') ||
+    lower.includes('30-minute') ||
+    lower.includes('duration') ||
+    lower.includes('opening time') ||
+    lower.includes('closing time') ||
+    lower.includes('offered') ||
+    lower.includes('valid sri lankan')
+  ) {
+    return new VenueAdminMutationError(normalized, 400);
+  }
+
+  console.error('[venue-admin-booking] Unexpected create_admin_booking error', {
+    operation: 'create_admin_booking',
+    code: error.code ?? 'unknown',
+    message: normalized || 'Unknown database error',
+  });
+
+  return new VenueAdminMutationError(
+    'Unable to create booking due to an unexpected server error.',
+    500
+  );
+}
+
+/**
+ * Creates a walk-in or phone booking on behalf of a customer via public.create_admin_booking.
+ * - Preserves authenticated user session and RLS (never uses service-role).
+ * - Never trusts client-supplied venueId or customPrice (always passes p_custom_price: null).
+ * - Enforces venue_admin ownership against the target facility's venue_id.
+ */
+export async function createVenueAdminBooking(
+  input: CreateAdminBookingInput
+): Promise<CreatedAdminBooking> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  const facilityId = typeof input.facilityId === 'string' ? input.facilityId.trim() : '';
+  if (!isValidUuid(facilityId)) {
+    throw new VenueAdminMutationError('Invalid facilityId parameter.', 400);
+  }
+
+  const customerName =
+    typeof input.customerName === 'string' ? input.customerName.trim() : '';
+  if (!customerName || customerName.length > 120) {
+    throw new VenueAdminMutationError(
+      'Customer full name is required (1–120 characters).',
+      400
+    );
+  }
+
+  const rawMobile =
+    typeof input.customerMobile === 'string' ? input.customerMobile.trim() : '';
+  if (!isValidSriLankanMobile(rawMobile)) {
+    throw new VenueAdminMutationError(
+      'Valid Sri Lankan mobile number is required (e.g., 0771234567).',
+      400
+    );
+  }
+  const normalizedPhone = normalizeSriLankanPhone(rawMobile);
+
+  const sport = typeof input.sport === 'string' ? input.sport.trim() : '';
+  if (!sport || sport.length > 60) {
+    throw new VenueAdminMutationError('Valid sport selection is required.', 400);
+  }
+
+  const bookingDate =
+    typeof input.bookingDate === 'string' ? input.bookingDate.trim() : '';
+  if (!isValidBookingDate(bookingDate)) {
+    throw new VenueAdminMutationError(
+      'Valid bookingDate (YYYY-MM-DD) is required.',
+      400
+    );
+  }
+
+  const startTime =
+    typeof input.startTime === 'string' ? input.startTime.trim() : '';
+  const endTime = typeof input.endTime === 'string' ? input.endTime.trim() : '';
+  if (!isValidSlotTime(startTime) || !isValidSlotTime(endTime)) {
+    throw new VenueAdminMutationError(
+      'Booking start and end times must be 30-minute aligned (HH:MM).',
+      400
+    );
+  }
+
+  const bookingSource: AdminBookingSource =
+    input.bookingSource === 'venue_admin_phone'
+      ? 'venue_admin_phone'
+      : 'venue_admin_walkin';
+
+  const notes =
+    typeof input.notes === 'string' && input.notes.trim().length > 0
+      ? input.notes.trim().slice(0, 500)
+      : null;
+
+  const { data: facilityRow, error: facilityError } = await supabase
+    .from('facilities')
+    .select('id, venue_id, is_active')
+    .eq('id', facilityId)
+    .maybeSingle<{ id: string; venue_id: string; is_active: boolean }>();
+
+  if (facilityError) {
+    console.error('[venue-admin-booking] Unexpected facility lookup error', {
+      operation: 'create_admin_booking_facility_lookup',
+      code: facilityError.code ?? 'unknown',
+      message: facilityError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to verify facility due to an unexpected server error.',
+      500
+    );
+  }
+
+  if (!facilityRow) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+
+  if (
+    profile.role === 'venue_admin' &&
+    String(facilityRow.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Venue Admins can only create reservations within their own venue.',
+      403
+    );
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as BookingRpcInvoker;
+
+  const { data, error } = await invokeRpc('create_admin_booking', {
+    p_facility_id: facilityId,
+    p_customer_name: customerName,
+    p_customer_mobile: normalizedPhone,
+    p_sport: sport,
+    p_booking_date: bookingDate,
+    p_start_time: normalizeSqlTime(startTime),
+    p_end_time: normalizeSqlTime(endTime),
+    p_booking_source: bookingSource,
+    p_custom_price: null,
+    p_notes: notes,
+  });
+
+  if (error) {
+    throw mapCreateBookingRpcError(error);
+  }
+
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+
+  if (!row.id || !row.booking_ref) {
+    throw new VenueAdminMutationError(
+      'Unexpected response from booking creation.',
+      500
+    );
+  }
+
+  return {
+    id: String(row.id),
+    bookingRef: String(row.booking_ref),
+    venueId: String(row.venue_id ?? ''),
+    facilityId: String(row.facility_id ?? ''),
+    customerName: String(row.customer_name ?? customerName),
+    customerMobile: String(row.customer_mobile ?? normalizedPhone),
+    sport: String(row.sport ?? sport),
+    bookingDate: String(row.booking_date ?? bookingDate),
+    startTime: String(row.start_time ?? startTime).slice(0, 5),
+    endTime: String(row.end_time ?? endTime).slice(0, 5),
+    durationHours: Number(row.duration_hours ?? 0),
+    hourlyRate: Number(row.hourly_rate ?? 0),
+    totalPrice: Number(row.total_price ?? 0),
+    status: normalizeBookingStatus(String(row.status ?? 'confirmed')),
+    paymentStatus: normalizePaymentStatus(
+      String(row.payment_status ?? 'pending_at_venue')
+    ),
+    createdAt: String(row.created_at ?? ''),
+    notes: row.notes ? String(row.notes) : undefined,
+  };
+}
+
+const VALID_SPORTS: ReadonlySet<SportType> = new Set<SportType>([
+  'Football',
+  'Futsal',
+  'Badminton',
+  'Basketball',
+  'Snooker',
+  '8-Ball Pool',
+  'Cricket Nets',
+  'Table Tennis',
+]);
+
+const VALID_SLOT_DURATIONS: ReadonlySet<number> = new Set([30, 60, 90, 120]);
+
+export interface FacilityMutationInput {
+  name: string;
+  sports: SportType[];
+  slotDurationMinutes: number;
+  bufferMinutes: number;
+  surfaceType?: string;
+  features?: string[];
+}
+
+function validateFacilityInput(raw: FacilityMutationInput) {
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  if (!name || name.length > 100) {
+    throw new VenueAdminMutationError(
+      'Facility name is required (1–100 characters).',
+      400
+    );
+  }
+
+  if (!Array.isArray(raw.sports) || raw.sports.length === 0) {
+    throw new VenueAdminMutationError(
+      'At least one supported sport must be selected.',
+      400
+    );
+  }
+
+  const sports = Array.from(
+    new Set(raw.sports.map((s) => (typeof s === 'string' ? s.trim() : '')))
+  ).filter((s): s is SportType => VALID_SPORTS.has(s as SportType));
+
+  if (sports.length === 0 || sports.length !== raw.sports.length) {
+    throw new VenueAdminMutationError(
+      'One or more selected sports are invalid.',
+      400
+    );
+  }
+
+  const slotDurationMinutes = Number(raw.slotDurationMinutes);
+  if (
+    !Number.isInteger(slotDurationMinutes) ||
+    !VALID_SLOT_DURATIONS.has(slotDurationMinutes)
+  ) {
+    throw new VenueAdminMutationError(
+      'Slot duration must be 30, 60, 90, or 120 minutes.',
+      400
+    );
+  }
+
+  const bufferMinutes = Number(raw.bufferMinutes);
+  if (
+    !Number.isInteger(bufferMinutes) ||
+    bufferMinutes < 0 ||
+    bufferMinutes > 60
+  ) {
+    throw new VenueAdminMutationError(
+      'Buffer interval must be a whole number between 0 and 60 minutes.',
+      400
+    );
+  }
+
+  const surfaceType =
+    typeof raw.surfaceType === 'string' ? raw.surfaceType.trim().slice(0, 120) : '';
+
+  const features = Array.isArray(raw.features)
+    ? Array.from(
+        new Set(
+          raw.features
+            .map((f) => (typeof f === 'string' ? f.trim() : ''))
+            .filter(Boolean)
+            .map((f) => f.slice(0, 60))
+        )
+      ).slice(0, 20)
+    : [];
+
+  return {
+    name,
+    sports,
+    slotDurationMinutes,
+    bufferMinutes,
+    surfaceType,
+    features,
+  };
+}
+
+function getColomboTodayDateString(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Colombo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+/**
+ * Creates a new facility for the authenticated admin's venue.
+ * - venue_admin: strictly uses profile.venue_id (ignores requestedVenueId).
+ * - super_admin: requires a valid requestedVenueId matching an existing venue.
+ */
+export async function createVenueAdminFacility(
+  input: FacilityMutationInput,
+  requestedVenueId?: string | null
+): Promise<Facility> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+  const validated = validateFacilityInput(input);
+
+  let targetVenueId: string;
+  if (profile.role === 'venue_admin') {
+    targetVenueId = String(profile.venue_id);
+  } else {
+    const trimmedVenueId =
+      typeof requestedVenueId === 'string' ? requestedVenueId.trim() : '';
+    if (!isValidUuid(trimmedVenueId)) {
+      throw new VenueAdminMutationError('Valid venueId is required.', 400);
+    }
+
+    const { data: venueExists, error: venueError } = await supabase
+      .from('venues')
+      .select('id')
+      .eq('id', trimmedVenueId)
+      .maybeSingle<{ id: string }>();
+
+    if (venueError) {
+      console.error('[venue-admin-facility] Unexpected venue lookup error', {
+        operation: 'create_facility_venue_lookup',
+        code: venueError.code ?? 'unknown',
+        message: venueError.message,
+      });
+      throw new VenueAdminMutationError(
+        'Unable to verify venue due to an unexpected server error.',
+        500
+      );
+    }
+    if (!venueExists) {
+      throw new VenueAdminMutationError('Target venue not found.', 404);
+    }
+    targetVenueId = venueExists.id;
+  }
+
+  const facilitiesInsert = supabase.from('facilities') as unknown as {
+    insert: (values: {
+      venue_id: string;
+      name: string;
+      sports: SportType[];
+      slot_duration_minutes: number;
+      buffer_minutes: number;
+      surface_type: string;
+      features: string[];
+      is_active: boolean;
+    }) => {
+      select: (columns: string) => {
+        single: <T>() => Promise<{
+          data: T | null;
+          error: { message: string; code?: string } | null;
+        }>;
+      };
+    };
+  };
+
+  const { data, error } = await facilitiesInsert
+    .insert({
+      venue_id: targetVenueId,
+      name: validated.name,
+      sports: validated.sports,
+      slot_duration_minutes: validated.slotDurationMinutes,
+      buffer_minutes: validated.bufferMinutes,
+      surface_type: validated.surfaceType,
+      features: validated.features,
+      is_active: true,
+    })
+    .select(
+      'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
+    )
+    .single<FacilityRow>();
+
+  if (error || !data) {
+    console.error('[venue-admin-facility] Unexpected create facility error', {
+      operation: 'create_facility',
+      code: error?.code ?? 'unknown',
+      message: error?.message ?? 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to create facility due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapFacilityRow(data);
+}
+
+/**
+ * Updates an existing facility's specs, enforcing tenant isolation and booking integrity:
+ * - Never changes venue_id.
+ * - Blocks slot_duration_minutes or sport-removal changes if future confirmed or active recurring bookings exist.
+ */
+export async function updateVenueAdminFacility(
+  facilityId: string,
+  input: FacilityMutationInput
+): Promise<Facility> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  if (!isValidUuid(facilityId)) {
+    throw new VenueAdminMutationError('Invalid facilityId parameter.', 400);
+  }
+
+  const validated = validateFacilityInput(input);
+
+  const { data: existing, error: fetchError } = await supabase
+    .from('facilities')
+    .select(
+      'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
+    )
+    .eq('id', facilityId.trim())
+    .maybeSingle<FacilityRow>();
+
+  if (fetchError) {
+    console.error('[venue-admin-facility] Unexpected facility fetch error', {
+      operation: 'update_facility_lookup',
+      code: fetchError.code ?? 'unknown',
+      message: fetchError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to load facility due to an unexpected server error.',
+      500
+    );
+  }
+
+  if (!existing) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+
+  if (
+    profile.role === 'venue_admin' &&
+    String(existing.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Cannot modify another venue’s facility.',
+      403
+    );
+  }
+
+  const slotDurationChanged =
+    validated.slotDurationMinutes !== Number(existing.slot_duration_minutes);
+  const removedSports = (existing.sports ?? []).filter(
+    (s) => !validated.sports.includes(s as SportType)
+  );
+
+  if (slotDurationChanged || removedSports.length > 0) {
+    const todayStr = getColomboTodayDateString();
+    const [futureBookingsRes, activeSeriesRes] = await Promise.all([
+      supabase
+        .from('bookings')
+        .select('id, sport')
+        .eq('facility_id', existing.id)
+        .eq('status', 'confirmed')
+        .gte('booking_date', todayStr)
+        .returns<{ id: string; sport: string }[]>(),
+      supabase
+        .from('permanent_bookings')
+        .select('id, sport')
+        .eq('facility_id', existing.id)
+        .eq('status', 'active')
+        .returns<{ id: string; sport: string }[]>(),
+    ]);
+
+    if (futureBookingsRes.error || activeSeriesRes.error) {
+      console.error('[venue-admin-facility] Integrity check query failed', {
+        operation: 'update_facility_integrity_check',
+        code:
+          futureBookingsRes.error?.code ??
+          activeSeriesRes.error?.code ??
+          'unknown',
+        message:
+          futureBookingsRes.error?.message ??
+          activeSeriesRes.error?.message ??
+          'Unknown error',
+      });
+      throw new VenueAdminMutationError(
+        'Unable to verify existing bookings for this facility.',
+        500
+      );
+    }
+
+    const futureBookings = futureBookingsRes.data ?? [];
+    const activeSeries = activeSeriesRes.data ?? [];
+
+    if (
+      slotDurationChanged &&
+      (futureBookings.length > 0 || activeSeries.length > 0)
+    ) {
+      throw new VenueAdminMutationError(
+        'Cannot change slot duration while future confirmed or active recurring bookings exist on this facility.',
+        409
+      );
+    }
+
+    if (removedSports.length > 0) {
+      const affectedBySport =
+        futureBookings.some((b) => removedSports.includes(b.sport)) ||
+        activeSeries.some((p) => removedSports.includes(p.sport));
+
+      if (affectedBySport) {
+        throw new VenueAdminMutationError(
+          `Cannot remove sport(s) (${removedSports.join(', ')}) that have active or upcoming bookings on this facility.`,
+          409
+        );
+      }
+    }
+  }
+
+  const facilitiesUpdate = supabase.from('facilities') as unknown as {
+    update: (values: {
+      name: string;
+      sports: SportType[];
+      slot_duration_minutes: number;
+      buffer_minutes: number;
+      surface_type: string;
+      features: string[];
+    }) => {
+      eq: (col: string, val: string) => {
+        select: (columns: string) => {
+          single: <T>() => Promise<{
+            data: T | null;
+            error: { message: string; code?: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+
+  const { data: updated, error: updateError } = await facilitiesUpdate
+    .update({
+      name: validated.name,
+      sports: validated.sports,
+      slot_duration_minutes: validated.slotDurationMinutes,
+      buffer_minutes: validated.bufferMinutes,
+      surface_type: validated.surfaceType,
+      features: validated.features,
+    })
+    .eq('id', existing.id)
+    .select(
+      'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
+    )
+    .single<FacilityRow>();
+
+  if (updateError || !updated) {
+    const msg = (updateError?.message ?? '').trim();
+    if (msg.toLowerCase().includes('cannot update facility buffer')) {
+      throw new VenueAdminMutationError(msg, 409);
+    }
+    console.error('[venue-admin-facility] Unexpected update facility error', {
+      operation: 'update_facility',
+      code: updateError?.code ?? 'unknown',
+      message: msg || 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to update facility due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapFacilityRow(updated);
+}
+
+/**
+ * Soft-activates or deactivates a facility (never deletes records or booking history).
+ */
+export async function setVenueAdminFacilityActive(
+  facilityId: string,
+  isActive: boolean
+): Promise<Facility> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  if (!isValidUuid(facilityId)) {
+    throw new VenueAdminMutationError('Invalid facilityId parameter.', 400);
+  }
+
+  const { data: existing, error: fetchError } = await supabase
+    .from('facilities')
+    .select('id, venue_id')
+    .eq('id', facilityId.trim())
+    .maybeSingle<{ id: string; venue_id: string }>();
+
+  if (fetchError) {
+    console.error('[venue-admin-facility] Unexpected facility lookup error', {
+      operation: 'toggle_facility_lookup',
+      code: fetchError.code ?? 'unknown',
+      message: fetchError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to load facility due to an unexpected server error.',
+      500
+    );
+  }
+
+  if (!existing) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+
+  if (
+    profile.role === 'venue_admin' &&
+    String(existing.venue_id) !== String(profile.venue_id)
+  ) {
+    throw new VenueAdminMutationError(
+      'Tenant Violation: Cannot modify another venue’s facility.',
+      403
+    );
+  }
+
+  const facilitiesToggle = supabase.from('facilities') as unknown as {
+    update: (values: { is_active: boolean }) => {
+      eq: (col: string, val: string) => {
+        select: (columns: string) => {
+          single: <T>() => Promise<{
+            data: T | null;
+            error: { message: string; code?: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+
+  const { data: updated, error: updateError } = await facilitiesToggle
+    .update({ is_active: Boolean(isActive) })
+    .eq('id', existing.id)
+    .select(
+      'id, venue_id, name, sports, slot_duration_minutes, buffer_minutes, surface_type, features, is_active'
+    )
+    .single<FacilityRow>();
+
+  if (updateError || !updated) {
+    console.error('[venue-admin-facility] Unexpected toggle facility error', {
+      operation: 'toggle_facility_active',
+      code: updateError?.code ?? 'unknown',
+      message: updateError?.message ?? 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to update facility status due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapFacilityRow(updated);
+}
+
+/**
+ * Updates a booking status ('completed' | 'no-show') via public.admin_update_booking_status.
+ * Preserves authenticated user session & RLS; never trusts client-supplied venueId.
+ */
+export async function updateVenueAdminBookingStatus(
+  bookingId: string,
+  newStatus: AdminMutableBookingStatus
+): Promise<BookingMutationResult> {
+  if (!UUID_REGEX.test(bookingId)) {
+    throw new VenueAdminMutationError('Invalid bookingId parameter.', 400);
+  }
+  if (newStatus !== 'completed' && newStatus !== 'no-show') {
+    throw new VenueAdminMutationError(
+      'Status must be either "completed" or "no-show".',
+      400
+    );
+  }
+
+  const { supabase } = await requireAuthenticatedAdmin();
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as BookingRpcInvoker;
+
+  const { data, error } = await invokeRpc('admin_update_booking_status', {
+    p_booking_id: bookingId,
+    p_new_status: newStatus,
+    p_cancellation_reason: null,
+  });
+
+  if (error) {
+    throw mapBookingMutationRpcError('admin_update_booking_status', error);
+  }
+
+  return parseRpcBookingResult(data);
+}
+
+/**
+ * Cancels a booking via public.cancel_booking.
+ * Preserves authenticated user session & RLS; never trusts client-supplied venueId.
+ */
+export async function cancelVenueAdminBooking(
+  bookingId: string,
+  reason?: string
+): Promise<BookingMutationResult> {
+  if (!UUID_REGEX.test(bookingId)) {
+    throw new VenueAdminMutationError('Invalid bookingId parameter.', 400);
+  }
+
+  const trimmedReason =
+    typeof reason === 'string' && reason.trim().length > 0
+      ? reason.trim().slice(0, 300)
+      : 'Cancelled by venue admin';
+
+  const { supabase } = await requireAuthenticatedAdmin();
+
+  const { data: existingBooking, error: lookupError } = await supabase
+    .from('bookings')
+    .select('id, status')
+    .eq('id', bookingId)
+    .maybeSingle<{ id: string; status: string }>();
+
+  if (lookupError) {
+    console.error('[venue-admin-booking] Unexpected booking lookup error', {
+      operation: 'cancel_booking_precheck',
+      code: lookupError.code ?? 'unknown',
+      message: lookupError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to verify booking status due to an unexpected server error.',
+      500
+    );
+  }
+
+  if (!existingBooking) {
+    throw new VenueAdminMutationError('Booking not found.', 404);
+  }
+
+  if (existingBooking.status === 'no-show') {
+    throw new VenueAdminMutationError(
+      'Cannot cancel a booking that is no-show.',
+      409
+    );
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as BookingRpcInvoker;
+
+  const { data, error } = await invokeRpc('cancel_booking', {
+    p_booking_id: bookingId,
+    p_reason: trimmedReason,
+  });
+
+  if (error) {
+    throw mapBookingMutationRpcError('cancel_booking', error);
+  }
+
+  return parseRpcBookingResult(data);
 }
 
