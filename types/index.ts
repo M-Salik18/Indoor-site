@@ -60,6 +60,8 @@ export interface Venue {
   sportsOffered: SportType[];
   rating: number;
   reviewCount: number;
+  openingTime?: string;   // HH:mm format, e.g. "06:00"
+  closingTime?: string;   // HH:mm format, e.g. "23:00" or "00:00"
   openingHours: string;
   openingDays: string;
   amenities: string[];

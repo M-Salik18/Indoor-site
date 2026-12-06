@@ -920,7 +920,11 @@ export default function VenueAdminView({
 
         {/* ================= TAB 5: VENUE SETTINGS (SECTION 11) ================= */}
         {activeTab === 'settings' && (
-          <VenueSettingsEditor venueId={selectedVenueId} />
+          <VenueSettingsEditor
+            venue={currentVenue}
+            isSuperAdmin={isSuperAdmin}
+            onVenueUpdated={refreshLiveDashboard}
+          />
         )}
 
       </div>

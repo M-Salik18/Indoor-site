@@ -21,6 +21,7 @@ import type {
   BookingStatus,
   DayType,
   DemoBooking,
+  DistrictType,
   Facility,
   PaymentCollectionStatus,
   PricingRule,
@@ -308,7 +309,7 @@ export async function getVenueAdminDashboardData(
     supabase
       .from('venues')
       .select(
-        'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
+        'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_time, closing_time, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
       )
       .eq('id', targetVenueId)
       .maybeSingle<VenueRow>(),
@@ -1602,6 +1603,305 @@ export async function deleteVenueAdminPricingRule(
   }
 
   return { id: existingRule.id };
+}
+
+const VALID_DISTRICTS: ReadonlySet<DistrictType> = new Set<DistrictType>([
+  'Kandy',
+  'Colombo',
+  'Gampaha',
+  'Kurunegala',
+  'Galle',
+  'Matara',
+  'Kalutara',
+]);
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export interface VenueSettingsMutationInput {
+  name: string;
+  district: DistrictType;
+  city: string;
+  address: string;
+  phone: string;
+  email: string;
+  description: string;
+  openingTime: string;
+  closingTime: string;
+}
+
+function format12HourTime(hhmm: string): string {
+  const [hStr, mStr = '00'] = hhmm.split(':');
+  const h = Number(hStr);
+  const m = Number(mStr);
+  if (h === 0 && m === 0) return '12:00 AM';
+  const period = h >= 12 ? 'PM' : 'AM';
+  const displayH = h === 0 ? 12 : h > 12 ? h - 12 : h;
+  return `${String(displayH).padStart(2, '0')}:${String(m).padStart(2, '0')} ${period}`;
+}
+
+/**
+ * Updates allowlisted venue profile & daily operating hours for the authenticated admin's venue.
+ * - venue_admin: strictly uses profile.venue_id (ignores requestedVenueId).
+ * - super_admin: uses validated requestedVenueId.
+ * - Never modifies id, slug, is_active, rating, or review_count.
+ * - Rejects shrinking operating hours across existing future confirmed or active recurring bookings (409).
+ */
+export async function updateVenueAdminSettings(
+  input: VenueSettingsMutationInput,
+  requestedVenueId?: string | null
+): Promise<Venue> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (name.length < 2 || name.length > 120) {
+    throw new VenueAdminMutationError(
+      'Venue name must be between 2 and 120 characters.',
+      400
+    );
+  }
+
+  if (!VALID_DISTRICTS.has(input.district)) {
+    throw new VenueAdminMutationError('Invalid district selection.', 400);
+  }
+
+  const city = typeof input.city === 'string' ? input.city.trim() : '';
+  if (city.length < 2 || city.length > 80) {
+    throw new VenueAdminMutationError(
+      'City / town must be between 2 and 80 characters.',
+      400
+    );
+  }
+
+  const address = typeof input.address === 'string' ? input.address.trim() : '';
+  if (address.length < 5 || address.length > 250) {
+    throw new VenueAdminMutationError(
+      'Full address must be between 5 and 250 characters.',
+      400
+    );
+  }
+
+  const phone = typeof input.phone === 'string' ? input.phone.trim() : '';
+  if (phone.length < 7 || phone.length > 30) {
+    throw new VenueAdminMutationError(
+      'Contact phone must be between 7 and 30 characters.',
+      400
+    );
+  }
+
+  const email = typeof input.email === 'string' ? input.email.trim() : '';
+  if (!EMAIL_REGEX.test(email) || email.length > 120) {
+    throw new VenueAdminMutationError(
+      'Please enter a valid contact email address.',
+      400
+    );
+  }
+
+  const description =
+    typeof input.description === 'string' ? input.description.trim() : '';
+  if (description.length > 1500) {
+    throw new VenueAdminMutationError(
+      'Venue description must be 1500 characters or fewer.',
+      400
+    );
+  }
+
+  const openingTime =
+    typeof input.openingTime === 'string' ? input.openingTime.trim() : '';
+  const closingTime =
+    typeof input.closingTime === 'string' ? input.closingTime.trim() : '';
+
+  if (!isValidSlotTime(openingTime) || !isValidSlotTime(closingTime)) {
+    throw new VenueAdminMutationError(
+      'Opening and closing times must be aligned to 30-minute intervals (HH:MM).',
+      400
+    );
+  }
+
+  const openMin = parseSqlTimeMinutes(openingTime);
+  const rawCloseMin = parseSqlTimeMinutes(closingTime);
+  const closeMin = rawCloseMin === 0 ? 1440 : rawCloseMin;
+
+  if (closeMin <= openMin) {
+    throw new VenueAdminMutationError(
+      'Closing time must be later than opening time.',
+      400
+    );
+  }
+
+  const targetVenueId =
+    profile.role === 'venue_admin'
+      ? String(profile.venue_id)
+      : typeof requestedVenueId === 'string'
+      ? requestedVenueId.trim()
+      : '';
+
+  if (!isValidUuid(targetVenueId)) {
+    throw new VenueAdminMutationError('Valid venueId is required.', 400);
+  }
+
+  const { data: existingVenue, error: venueLookupError } = await supabase
+    .from('venues')
+    .select('id, opening_time, closing_time')
+    .eq('id', targetVenueId)
+    .maybeSingle<{ id: string; opening_time: string; closing_time: string }>();
+
+  if (venueLookupError) {
+    console.error('[venue-admin-settings] Venue lookup error', {
+      operation: 'update_venue_settings_lookup',
+      code: venueLookupError.code ?? 'unknown',
+      message: venueLookupError.message,
+    });
+    throw new VenueAdminMutationError(
+      'Unable to verify venue due to an unexpected server error.',
+      500
+    );
+  }
+
+  if (!existingVenue) {
+    throw new VenueAdminMutationError('Venue not found.', 404);
+  }
+
+  // App-layer conflict check (paired with DB trigger trg_guard_venue_operating_hours_update)
+  const todayStr = getColomboTodayDateString();
+  const [futureBookingsRes, activeSeriesRes] = await Promise.all([
+    supabase
+      .from('bookings')
+      .select('id, booking_ref, booking_date, start_time, end_time')
+      .eq('venue_id', existingVenue.id)
+      .eq('status', 'confirmed')
+      .gte('booking_date', todayStr)
+      .returns<
+        {
+          id: string;
+          booking_ref: string;
+          booking_date: string;
+          start_time: string;
+          end_time: string;
+        }[]
+      >(),
+    supabase
+      .from('permanent_bookings')
+      .select('id, start_time, end_time')
+      .eq('venue_id', existingVenue.id)
+      .eq('status', 'active')
+      .returns<{ id: string; start_time: string; end_time: string }[]>(),
+  ]);
+
+  if (futureBookingsRes.error || activeSeriesRes.error) {
+    console.error('[venue-admin-settings] Conflict check query failed', {
+      operation: 'update_venue_settings_conflict_check',
+      code:
+        futureBookingsRes.error?.code ??
+        activeSeriesRes.error?.code ??
+        'unknown',
+      message:
+        futureBookingsRes.error?.message ??
+        activeSeriesRes.error?.message ??
+        'Unknown error',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to verify existing bookings before updating operating hours.',
+      500
+    );
+  }
+
+  const conflictingBooking = (futureBookingsRes.data ?? []).find((b) => {
+    const bStart = parseSqlTimeMinutes(String(b.start_time).slice(0, 5));
+    const rawBEnd = parseSqlTimeMinutes(String(b.end_time).slice(0, 5));
+    const bEnd = rawBEnd === 0 ? 1440 : rawBEnd;
+    return bStart < openMin || bEnd > closeMin;
+  });
+
+  if (conflictingBooking) {
+    throw new VenueAdminMutationError(
+      `Cannot update operating hours: Future confirmed booking ${conflictingBooking.booking_ref} on ${conflictingBooking.booking_date} (${String(conflictingBooking.start_time).slice(0, 5)}–${String(conflictingBooking.end_time).slice(0, 5)}) falls outside the proposed schedule.`,
+      409
+    );
+  }
+
+  const conflictingSeries = (activeSeriesRes.data ?? []).find((p) => {
+    const pStart = parseSqlTimeMinutes(String(p.start_time).slice(0, 5));
+    const rawPEnd = parseSqlTimeMinutes(String(p.end_time).slice(0, 5));
+    const pEnd = rawPEnd === 0 ? 1440 : rawPEnd;
+    return pStart < openMin || pEnd > closeMin;
+  });
+
+  if (conflictingSeries) {
+    throw new VenueAdminMutationError(
+      `Cannot update operating hours: An active recurring booking series (${String(conflictingSeries.start_time).slice(0, 5)}–${String(conflictingSeries.end_time).slice(0, 5)}) falls outside the proposed schedule.`,
+      409
+    );
+  }
+
+  const normalizedOpen = openingTime.slice(0, 5);
+  const normalizedClose = closingTime.slice(0, 5);
+  const openingHoursLabel = `${format12HourTime(normalizedOpen)} – ${format12HourTime(normalizedClose)}`;
+
+  const venuesUpdate = supabase.from('venues') as unknown as {
+    update: (values: {
+      name: string;
+      district: DistrictType;
+      city: string;
+      address: string;
+      phone: string;
+      email: string;
+      description: string;
+      opening_time: string;
+      closing_time: string;
+      opening_hours: string;
+    }) => {
+      eq: (col: string, val: string) => {
+        select: (columns: string) => {
+          single: <T>() => Promise<{
+            data: T | null;
+            error: { message: string; code?: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+
+  const { data: updated, error: updateError } = await venuesUpdate
+    .update({
+      name,
+      district: input.district,
+      city,
+      address,
+      phone,
+      email,
+      description,
+      opening_time: normalizeSqlTime(normalizedOpen),
+      closing_time: normalizeSqlTime(normalizedClose),
+      opening_hours: openingHoursLabel,
+    })
+    .eq('id', existingVenue.id)
+    .select(
+      'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_time, closing_time, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
+    )
+    .single<VenueRow>();
+
+  if (updateError || !updated) {
+    const msg = (updateError?.message ?? '').trim();
+    const lower = msg.toLowerCase();
+    if (
+      lower.includes('cannot update venue operating hours') ||
+      lower.includes('opening and closing times') ||
+      lower.includes('closing time must be later')
+    ) {
+      throw new VenueAdminMutationError(msg, 409);
+    }
+    console.error('[venue-admin-settings] Unexpected update venue error', {
+      operation: 'update_venue_settings',
+      code: updateError?.code ?? 'unknown',
+      message: msg || 'No row returned',
+    });
+    throw new VenueAdminMutationError(
+      'Unable to update venue settings due to an unexpected server error.',
+      500
+    );
+  }
+
+  return mapVenueRow(updated);
 }
 
 /**

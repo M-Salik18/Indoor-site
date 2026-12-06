@@ -56,6 +56,8 @@ export interface VenueRow {
   sports_offered: string[] | null;
   rating: number | string | null;
   review_count: number | string | null;
+  opening_time?: string | null;
+  closing_time?: string | null;
   opening_hours: string | null;
   opening_days: string | null;
   amenities: string[] | null;
@@ -146,6 +148,8 @@ export function mapVenueRow(row: VenueRow): Venue {
     sportsOffered,
     rating: toFiniteNumber(row.rating, 5.0),
     reviewCount: Math.max(0, Math.trunc(toFiniteNumber(row.review_count, 0))),
+    openingTime: row.opening_time ? normalizePostgresTime(row.opening_time) : undefined,
+    closingTime: row.closing_time ? normalizePostgresTime(row.closing_time) : undefined,
     openingHours: row.opening_hours?.trim() || '06:00 AM – 12:00 AM',
     openingDays: row.opening_days?.trim() || 'Monday to Sunday (All 7 Days)',
     amenities: sanitizeStringArray(row.amenities),
