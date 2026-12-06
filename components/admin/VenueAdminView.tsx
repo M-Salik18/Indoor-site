@@ -83,6 +83,7 @@ export default function VenueAdminView({
   // Selected booking for drawer inspection
   const [inspectedBooking, setInspectedBooking] = useState<DemoBooking | null>(null);
   const [isMutatingStatus, setIsMutatingStatus] = useState(false);
+  const [isMutatingPayment, setIsMutatingPayment] = useState(false);
   const [mutationError, setMutationError] = useState<string | null>(null);
   const [mutationSuccess, setMutationSuccess] = useState<string | null>(null);
   const [mutationWarning, setMutationWarning] = useState<string | null>(null);
@@ -260,6 +261,93 @@ export default function VenueAdminView({
       setMutationError('Network error while updating booking status.');
     } finally {
       setIsMutatingStatus(false);
+    }
+  };
+
+  const handleCollectBookingPayment = async (
+    bookingId: string,
+    notes?: string
+  ) => {
+    if (isMutatingPayment || isMutatingStatus) return;
+
+    setIsMutatingPayment(true);
+    setMutationError(null);
+    setMutationSuccess(null);
+    setMutationWarning(null);
+
+    try {
+      const response = await fetch(
+        `/api/admin/bookings/${encodeURIComponent(bookingId)}/collect-payment`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ notes }),
+        }
+      );
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        booking?: {
+          id: string;
+          paymentStatus: 'pending_at_venue' | 'collected_at_venue';
+          paymentCollectedAt?: string;
+          notes?: string;
+        };
+      };
+
+      if (!response.ok || !payload.booking) {
+        setMutationError(payload.error || 'Failed to record payment collection.');
+        return;
+      }
+
+      const refreshed = await refreshLiveDashboard().catch(() => null);
+      if (refreshed) {
+        const updatedMatch =
+          refreshed.bookings.find((b) => b.id === bookingId) ?? null;
+        setInspectedBooking(updatedMatch);
+      } else {
+        const collectedAt = payload.booking.paymentCollectedAt;
+        const updatedNotes = payload.booking.notes;
+        setLiveData((prev) =>
+          prev
+            ? {
+                ...prev,
+                bookings: prev.bookings.map((b) =>
+                  b.id === bookingId
+                    ? {
+                        ...b,
+                        paymentStatus: 'collected_at_venue',
+                        paymentCollectedAt: collectedAt ?? b.paymentCollectedAt,
+                        notes: updatedNotes ?? b.notes,
+                      }
+                    : b
+                ),
+              }
+            : prev
+        );
+        setInspectedBooking((prev) =>
+          prev && prev.id === bookingId
+            ? {
+                ...prev,
+                paymentStatus: 'collected_at_venue',
+                paymentCollectedAt: collectedAt ?? prev.paymentCollectedAt,
+                notes: updatedNotes ?? prev.notes,
+              }
+            : prev
+        );
+        setMutationWarning(
+          'Payment collection succeeded, but refreshing the dashboard failed. Some dashboard totals or lists may be outdated until you reload.'
+        );
+      }
+
+      setMutationSuccess(
+        payload.message || 'Payment collected at venue.'
+      );
+    } catch {
+      setMutationError('Network error while recording payment collection.');
+    } finally {
+      setIsMutatingPayment(false);
     }
   };
 
@@ -856,9 +944,9 @@ export default function VenueAdminView({
           setMutationWarning(null);
         }}
         onUpdateStatus={handleUpdateBookingStatus}
-        onUpdatePayment={() => {}}
-        paymentDisabledReason="Payment collection will be enabled in Batch 4."
+        onCollectPayment={handleCollectBookingPayment}
         isMutatingStatus={isMutatingStatus}
+        isMutatingPayment={isMutatingPayment}
         mutationError={mutationError}
         mutationSuccess={mutationSuccess}
         mutationWarning={mutationWarning}

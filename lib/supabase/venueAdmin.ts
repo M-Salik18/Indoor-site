@@ -173,7 +173,10 @@ async function requireAuthenticatedAdmin() {
 }
 
 function mapBookingMutationRpcError(
-  operation: 'admin_update_booking_status' | 'cancel_booking',
+  operation:
+    | 'admin_update_booking_status'
+    | 'cancel_booking'
+    | 'admin_collect_booking_payment',
   error: { message: string; code?: string }
 ): VenueAdminMutationError {
   const normalized = (error.message || '').trim();
@@ -192,6 +195,7 @@ function mapBookingMutationRpcError(
   if (
     lower.includes('cannot change status') ||
     lower.includes('cannot cancel') ||
+    lower.includes('cannot collect') ||
     lower.includes('invalid status transition') ||
     lower.includes('already started')
   ) {
@@ -458,7 +462,8 @@ type BookingRpcInvoker = (
   fn:
     | 'admin_update_booking_status'
     | 'cancel_booking'
-    | 'create_admin_booking',
+    | 'create_admin_booking'
+    | 'admin_collect_booking_payment',
   args: Record<string, unknown>
 ) => Promise<{ data: unknown; error: { message: string; code?: string } | null }>;
 
@@ -1693,5 +1698,85 @@ export async function cancelVenueAdminBooking(
   }
 
   return parseRpcBookingResult(data);
+}
+
+export interface CollectedBookingPaymentResult {
+  id: string;
+  bookingRef: string;
+  venueId: string;
+  status: BookingStatus;
+  paymentStatus: PaymentCollectionStatus;
+  paymentCollectedAt?: string;
+  totalPrice: number;
+  notes?: string;
+}
+
+/**
+ * Records full venue payment collection via public.admin_collect_booking_payment.
+ * Preserves authenticated user session & RLS; never trusts client-supplied venueId or amount.
+ */
+export async function collectVenueAdminBookingPayment(
+  bookingId: string,
+  notes?: string
+): Promise<CollectedBookingPaymentResult> {
+  const { supabase } = await requireAuthenticatedAdmin();
+
+  if (!isValidUuid(bookingId)) {
+    throw new VenueAdminMutationError('Invalid bookingId parameter.', 400);
+  }
+
+  let normalizedNotes: string | null = null;
+  if (notes !== undefined && notes !== null) {
+    if (typeof notes !== 'string') {
+      throw new VenueAdminMutationError(
+        'Collection notes must be a string.',
+        400
+      );
+    }
+    const trimmed = notes.trim();
+    if (trimmed.length > 200) {
+      throw new VenueAdminMutationError(
+        'Collection notes must be 200 characters or fewer.',
+        400
+      );
+    }
+    normalizedNotes = trimmed.length > 0 ? trimmed : null;
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as BookingRpcInvoker;
+
+  const { data, error } = await invokeRpc('admin_collect_booking_payment', {
+    p_booking_id: bookingId.trim(),
+    p_notes: normalizedNotes,
+  });
+
+  if (error) {
+    throw mapBookingMutationRpcError('admin_collect_booking_payment', error);
+  }
+
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+
+  if (!row.id || !row.payment_status) {
+    throw new VenueAdminMutationError(
+      'Unexpected response from payment collection.',
+      500
+    );
+  }
+
+  return {
+    id: String(row.id),
+    bookingRef: String(row.booking_ref ?? ''),
+    venueId: String(row.venue_id ?? ''),
+    status: normalizeBookingStatus(String(row.status ?? 'confirmed')),
+    paymentStatus: normalizePaymentStatus(String(row.payment_status)),
+    paymentCollectedAt: row.payment_collected_at
+      ? String(row.payment_collected_at)
+      : undefined,
+    totalPrice: Number(row.total_price ?? 0),
+    notes: row.notes ? String(row.notes) : undefined,
+  };
 }
 

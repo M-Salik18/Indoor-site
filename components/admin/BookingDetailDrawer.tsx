@@ -18,10 +18,10 @@ interface BookingDetailDrawerProps {
   booking: DemoBooking | null;
   onClose: () => void;
   onUpdateStatus: (id: string, status: BookingStatus, reason?: string) => void | Promise<void>;
-  onUpdatePayment: (id: string, paymentStatus: PaymentCollectionStatus) => void;
+  onCollectPayment: (id: string, notes?: string) => void | Promise<void>;
   actionsDisabledReason?: string;
-  paymentDisabledReason?: string;
   isMutatingStatus?: boolean;
+  isMutatingPayment?: boolean;
   mutationError?: string | null;
   mutationSuccess?: string | null;
   mutationWarning?: string | null;
@@ -31,26 +31,35 @@ export default function BookingDetailDrawer({
   booking,
   onClose,
   onUpdateStatus,
-  onUpdatePayment,
+  onCollectPayment,
   actionsDisabledReason,
-  paymentDisabledReason,
   isMutatingStatus = false,
+  isMutatingPayment = false,
   mutationError = null,
   mutationSuccess = null,
   mutationWarning = null,
 }: BookingDetailDrawerProps) {
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
+  const [showPaymentConfirm, setShowPaymentConfirm] = useState(false);
+  const [paymentNotes, setPaymentNotes] = useState('');
 
   useEffect(() => {
     setShowCancelConfirm(false);
     setCancelReason('');
-  }, [booking?.id, booking?.status]);
+    setShowPaymentConfirm(false);
+    setPaymentNotes('');
+  }, [booking?.id, booking?.status, booking?.paymentStatus]);
 
   if (!booking) return null;
 
-  const statusActionsLocked = Boolean(actionsDisabledReason) || isMutatingStatus || booking.status !== 'confirmed';
-  const paymentActionLocked = Boolean(actionsDisabledReason) || Boolean(paymentDisabledReason) || isMutatingStatus;
+  const isBusy = isMutatingStatus || isMutatingPayment;
+  const statusActionsLocked = Boolean(actionsDisabledReason) || isBusy || booking.status !== 'confirmed';
+  const paymentActionLocked =
+    Boolean(actionsDisabledReason) ||
+    isBusy ||
+    booking.status === 'cancelled' ||
+    booking.paymentStatus === 'collected_at_venue';
 
   return (
     <div className="fixed inset-0 z-50 overflow-hidden bg-slate-950/70 backdrop-blur-sm flex justify-end animate-in fade-in duration-150">
@@ -197,31 +206,102 @@ export default function BookingDetailDrawer({
             </div>
           )}
 
-          {paymentDisabledReason && !actionsDisabledReason && (
-            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
-              {paymentDisabledReason}
-            </div>
-          )}
-
           {/* Payment collection action */}
-          {booking.paymentStatus === 'pending_at_venue' ? (
-            <button
-              type="button"
-              disabled={paymentActionLocked}
-              onClick={() => onUpdatePayment(booking.id, 'collected_at_venue')}
-              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Banknote className="w-4 h-4" />
-              <span>Record Payment Collected (LKR {booking.totalPrice.toLocaleString()})</span>
-            </button>
+          {booking.paymentStatus === 'collected_at_venue' ? (
+            <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-1">
+              <div className="flex items-center gap-2 text-xs font-bold text-emerald-300">
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>
+                  Payment Collected at Venue (LKR {booking.totalPrice.toLocaleString()})
+                </span>
+              </div>
+              {booking.paymentCollectedAt && (
+                <p className="text-[11px] text-emerald-400/80 pl-6">
+                  Collected at:{' '}
+                  {new Date(booking.paymentCollectedAt).toLocaleString('en-LK', {
+                    timeZone: 'Asia/Colombo',
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })}
+                </p>
+              )}
+            </div>
+          ) : booking.status === 'cancelled' ? (
+            <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] text-slate-400">
+              Payment cannot be collected for a cancelled booking.
+            </div>
+          ) : showPaymentConfirm ? (
+            <div className="p-3 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-2.5">
+              <div className="text-[11px] text-emerald-200 font-semibold">
+                Confirm full payment collection of{' '}
+                <strong className="text-white">
+                  LKR {booking.totalPrice.toLocaleString()}
+                </strong>{' '}
+                at the venue?
+              </div>
+              <div>
+                <label
+                  htmlFor="booking-payment-notes"
+                  className="block text-[11px] font-semibold text-emerald-200 mb-1"
+                >
+                  Collection Note (optional)
+                </label>
+                <input
+                  id="booking-payment-notes"
+                  type="text"
+                  maxLength={200}
+                  disabled={isBusy}
+                  value={paymentNotes}
+                  onChange={(e) => setPaymentNotes(e.target.value)}
+                  placeholder="e.g. Cash received at front desk"
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-emerald-500 disabled:opacity-50"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Leave blank to record collection without a note.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={paymentActionLocked}
+                  onClick={() => onCollectPayment(booking.id, paymentNotes)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {isMutatingPayment ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Banknote className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isMutatingPayment
+                      ? 'Recording...'
+                      : 'Confirm Payment Collection'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setShowPaymentConfirm(false);
+                    setPaymentNotes('');
+                  }}
+                  className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition-colors disabled:opacity-40"
+                >
+                  Back
+                </button>
+              </div>
+            </div>
           ) : (
             <button
               type="button"
               disabled={paymentActionLocked}
-              onClick={() => onUpdatePayment(booking.id, 'pending_at_venue')}
-              className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => setShowPaymentConfirm(true)}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-colors flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
-              Revert Payment to &quot;Pending at Venue&quot;
+              <Banknote className="w-4 h-4" />
+              <span>
+                Record Payment Collected (LKR {booking.totalPrice.toLocaleString()})
+              </span>
             </button>
           )}
 
