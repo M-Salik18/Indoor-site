@@ -163,3 +163,18 @@ And restore if necessary:
 ```bash
 pg_restore -h <host> -U postgres -d postgres -v -c courtly_pre_migration_backup.dump
 ```
+
+---
+
+## 6. Overnight Operating Hours — Status: DEFERRED — NOT EXECUTED
+
+- **Migration File:** `supabase/migrations/20261206152743_overnight_bookings_batch1_canonical_timestamps.sql` (preserved untouched for future use).
+- **Execution Status:** **DEFERRED — NOT EXECUTED** (based on available project/session records; no independent live-database catalog check was run for this notice).
+- **Current Product Behaviour:** Courtly supports **same-day operating hours only** (`closing_time > opening_time`, with `00:00:00` representing midnight at the end of the same operating day). Overnight schedules, post-midnight slot generation, and cross-midnight bookings are not active.
+- **Reason for Deferral:**
+  - The project currently runs on the Supabase Free Plan without a reliable full database backup and point-in-time recovery procedure.
+  - Batch 1 alters `public.bookings` columns, constraints, triggers, and timestamp handling, so deferring avoids risking regressions to the working same-day booking system.
+- **Future Reconsideration Criteria:**
+  - A reliable database backup and recovery strategy is in place.
+  - The migration and follow-on batches can be tested against a separate staging/test database environment.
+  - All affected database functions, pricing rules, permanent series, and application flows are reviewed together end-to-end.
