@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createClient } from '@/lib/supabase/server';
+import { getSuperAdminDashboard, type SuperAdminDashboardData } from '@/lib/supabase/superAdminDashboard';
 import SuperAdminView from '@/components/admin/SuperAdminView';
 import { ShieldAlert, ArrowLeft, Building2 } from 'lucide-react';
 
@@ -79,7 +80,15 @@ async function SuperAdminServerGate() {
     );
   }
 
-  return <SuperAdminView />;
+  let dashboard: SuperAdminDashboardData | null = null;
+  let dashboardError = '';
+  try {
+    dashboard = await getSuperAdminDashboard(supabase);
+  } catch (error) {
+    dashboardError = error instanceof Error ? error.message : 'Unable to load the live dashboard.';
+  }
+
+  return <SuperAdminView liveDashboard={dashboard} dashboardError={dashboardError} />;
 }
 
 export default function SuperAdminPage() {

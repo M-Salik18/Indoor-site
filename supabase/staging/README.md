@@ -38,11 +38,79 @@ Execute the scripts in this exact chronological order:
 3. **Pending Batch 8A-2 Corrective Symmetry Migration**
    - Run: `supabase/migrations/20261207200000_corrective_harden_permanent_booking_symmetry.sql`
 
+4. **Reverse-midnight booking conflict migration**
+   - Run: `supabase/migrations/20261207204500_fix_reverse_midnight_booking_conflict.sql`
+
+5. **Permanent booking lifecycle migration**
+   - Run: `supabase/migrations/20261207210000_permanent_booking_lifecycle_rpcs.sql`
+
+6. **Batch 9B live Super Admin venue management**
+   - Run: `supabase/migrations/20261210120000_super_admin_venue_management.sql`
+
+7. **Batch 9B corrective hardening**
+   - Run: `supabase/migrations/20261210130000_super_admin_venue_management_hardening.sql`
+
+The two Batch 9B migrations depend on the original venues, facilities,
+bookings, permanent-bookings, profiles, audit-log, and `schema_migrations`
+objects, plus the preceding recurring-booking migrations. Do not apply the
+deferred `20261206152743_overnight_bookings_batch1_canonical_timestamps.sql`.
+Run `supabase/staging/COURTLY_SUPER_ADMIN_VENUE_RUNTIME_QA.sql` only after
+these versions are applied. It is pure PostgreSQL and can be pasted into the
+Supabase SQL Editor as `postgres`; it creates transaction-local venue,
+facility, pricing, recurring, paused-series and released-occurrence fixtures,
+uses one `BEGIN`/`DO` transaction, and ends with `ROLLBACK`. The separate
+two-session concurrency procedure remains documented in
+`COURTLY_SUPER_ADMIN_VENUE_CONCURRENCY_QA.md`.
+
 ---
 
 ## Optional Staging Admin Setup
 
-Because `public.profiles.id` references `auth.users(id)`, admin accounts are not pre-seeded in SQL. To test authenticated RPCs as `super_admin` or `venue_admin` in staging:
+Because `public.profiles.id` references `auth.users(id)`, Auth users are not
+pre-seeded in SQL. The runtime QA requires one `super_admin` profile, one
+`venue_admin` profile assigned to an active venue, and one `customer` profile.
+
+Create disposable Auth users in the staging project's Authentication → Users
+panel. Then run this in the SQL Editor as `postgres` before the QA script
+(replace the emails, phone and venue slug):
+
+```sql
+SELECT public.bootstrap_first_super_admin('qa-super-admin@example.com');
+
+SELECT set_config(
+  'request.jwt.claim.sub',
+  (SELECT id::text FROM auth.users WHERE email = 'qa-super-admin@example.com'),
+  true
+);
+SELECT set_config('request.jwt.claim.role', 'authenticated', true);
+
+SELECT public.provision_venue_admin_account(
+  (SELECT id FROM auth.users WHERE email = 'qa-venue-admin@example.com'),
+  (SELECT id FROM public.venues WHERE slug = 'courtly-staging-arena'),
+  'Courtly QA Venue Administrator',
+  '0771234567'
+);
+
+SELECT id, email FROM auth.users
+WHERE email IN ('qa-super-admin@example.com', 'qa-venue-admin@example.com', 'qa-customer@example.com');
+SELECT id, role, venue_id FROM public.profiles
+WHERE id IN (SELECT id FROM auth.users
+             WHERE email IN ('qa-super-admin@example.com', 'qa-venue-admin@example.com', 'qa-customer@example.com'));
+```
+
+The Auth signup trigger creates the customer profile automatically. If it is
+not present, create it through the normal Auth signup flow before running QA;
+do not insert a profile with a nonexistent `auth.users` id. Verify migration
+versions before execution:
+
+```sql
+SELECT version, applied_at FROM public.schema_migrations ORDER BY version;
+```
+
+Finally paste `COURTLY_SUPER_ADMIN_VENUE_RUNTIME_QA.sql` into the same SQL
+Editor session and execute it as one batch. It must finish with `ROLLBACK`.
+
+<!-- Legacy abbreviated setup retained below for compatibility with older staging notes.
 
 1. Create test auth users in the staging project's **Authentication → Users** panel.
 2. Promote the first super-admin in SQL Editor:
@@ -53,4 +121,5 @@ Because `public.profiles.id` references `auth.users(id)`, admin accounts are not
    ```sql
    SELECT version, applied_at FROM public.schema_migrations ORDER BY version;
    ```
+-->
 

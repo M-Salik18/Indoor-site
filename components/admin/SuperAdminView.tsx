@@ -3,6 +3,8 @@
 import React, { useState, useMemo } from 'react';
 import Link from 'next/link';
 import { useDemo } from '@/context/DemoContext';
+import type { SuperAdminDashboardData } from '@/lib/supabase/superAdminDashboard';
+import LiveSuperAdminVenues from '@/components/admin/LiveSuperAdminVenues';
 import { Venue, DistrictType, SportType, VenueSubscription, SubscriptionPayment } from '@/types';
 import { 
   ShieldCheck, 
@@ -31,7 +33,13 @@ import {
   Clock
 } from 'lucide-react';
 
-export default function SuperAdminView() {
+export default function SuperAdminView({
+  liveDashboard,
+  dashboardError,
+}: {
+  liveDashboard: SuperAdminDashboardData | null;
+  dashboardError: string;
+}) {
   const { 
     venues, 
     facilities, 
@@ -102,6 +110,13 @@ export default function SuperAdminView() {
 
   const overdueCount = subscriptions.filter(s => s.status === 'past_due' || s.status === 'suspended').length;
   const totalCollectedRevenue = subscriptionPayments.reduce((sum, p) => sum + p.amount, 0);
+
+  const liveBookingStatus = liveDashboard?.bookings.statusBreakdown.filter((item) => item.count > 0) ?? [];
+  const liveSubscriptionStatus = liveDashboard?.subscriptions.statusBreakdown.filter((item) => item.count > 0) ?? [];
+  const liveOverdueCount = liveDashboard
+    ? (liveDashboard.subscriptions.statusBreakdown.find((item) => item.status === 'past_due')?.count ?? 0)
+      + (liveDashboard.subscriptions.statusBreakdown.find((item) => item.status === 'suspended')?.count ?? 0)
+    : overdueCount;
 
   // Filtered subscriptions for the management table
   const displayedSubscriptions = useMemo(() => {
@@ -250,11 +265,11 @@ export default function SuperAdminView() {
             </button>
 
             <button
-              onClick={() => setIsAddVenueOpen(true)}
+              onClick={() => setActiveTab('venues')}
               className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs border border-slate-700 transition-all flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>Register New Venue</span>
+              <span>Manage Venues</span>
             </button>
           </div>
         </div>
@@ -263,9 +278,9 @@ export default function SuperAdminView() {
         <div className="flex items-center gap-1.5 bg-slate-900/80 p-1.5 rounded-2xl border border-slate-800 overflow-x-auto">
           {[
             { id: 'overview', label: 'Platform Performance' },
-            { id: 'venues', label: `Partner Venues (${venues.length})` },
-            { id: 'subscriptions', label: `Subscriptions & Billing (${subscriptions.length})` },
-            { id: 'accounts', label: `Venue Admin Accounts (${adminAccounts.filter(a => a.role === 'venue_admin').length})` },
+            { id: 'venues', label: 'Partner Venues · Live' },
+            { id: 'subscriptions', label: `Subscriptions & Billing · Demo (${subscriptions.length})` },
+            { id: 'accounts', label: `Venue Admin Accounts · Demo (${adminAccounts.filter(a => a.role === 'venue_admin').length})` },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
             return (
@@ -284,9 +299,28 @@ export default function SuperAdminView() {
           })}
         </div>
 
+        {(activeTab === 'subscriptions' || activeTab === 'accounts') && (
+          <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/30 text-amber-200 text-xs">
+            Demo-only management preview: changes in this tab are local mock interactions and are not persisted to Supabase.
+          </div>
+        )}
+
         {/* ================= TAB 1: OVERVIEW ================= */}
         {activeTab === 'overview' && (
           <div className="space-y-8">
+            {dashboardError && (
+              <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>Live dashboard unavailable: {dashboardError}</span>
+              </div>
+            )}
+
+            {!dashboardError && liveDashboard && (
+              <div className="flex items-center justify-between gap-3 text-[10px] text-emerald-300 bg-emerald-950/30 border border-emerald-500/20 rounded-xl px-3 py-2">
+                <span>Live Supabase overview · generated {new Date(liveDashboard.generatedAt).toLocaleString('en-LK', { timeZone: 'Asia/Colombo' })}</span>
+                <span className="text-slate-400">Management tabs below remain demo-only in this batch.</span>
+              </div>
+            )}
             
             {/* Top Metric Cards */}
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5 sm:gap-4">
@@ -295,7 +329,7 @@ export default function SuperAdminView() {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                   Total Venues
                 </span>
-                <span className="text-2xl font-black text-white">{totalVenues}</span>
+                <span className="text-2xl font-black text-white">{liveDashboard?.venues.total ?? '—'}</span>
                 <span className="text-[10px] text-slate-500 block mt-1">Sri Lanka Network</span>
               </div>
 
@@ -303,7 +337,7 @@ export default function SuperAdminView() {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block mb-1">
                   Active Venues
                 </span>
-                <span className="text-2xl font-black text-emerald-300">{activeVenues}</span>
+                <span className="text-2xl font-black text-emerald-300">{liveDashboard?.venues.active ?? '—'}</span>
                 <span className="text-[10px] text-slate-500 block mt-1">Accepting bookings</span>
               </div>
 
@@ -311,31 +345,27 @@ export default function SuperAdminView() {
                 <span className="text-[10px] font-bold uppercase tracking-wider text-blue-400 block mb-1">
                   Customer Bookings
                 </span>
-                <span className="text-2xl font-black text-blue-300">{totalBookings}</span>
-                <span className="text-[10px] text-slate-500 block mt-1">Across all arenas</span>
+                <span className="text-2xl font-black text-blue-300">{liveDashboard?.bookings.total ?? '—'}</span>
+                <span className="text-[10px] text-slate-500 block mt-1">All statuses, all arenas</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
                   Gross Booking Value
                 </span>
-                <span className="text-xl font-black text-emerald-400">
-                  LKR {grossBookingValue.toLocaleString()}
-                </span>
-                <span className="text-[10px] text-emerald-400/90 font-medium block mt-1">
-                  0% Commission (100% kept by venues)
-                </span>
+                <span className="text-xl font-black text-emerald-400">Not aggregated</span>
+                <span className="text-[10px] text-emerald-400/90 font-medium block mt-1">Booking value is collected by venues</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800">
                 <span className="text-[10px] font-bold uppercase tracking-wider text-purple-400 block mb-1">
-                  Monthly Revenue (MRR)
+                  Expected Monthly Revenue
                 </span>
                 <span className="text-xl font-black text-purple-300">
-                  LKR {totalMRR.toLocaleString()}
+                  LKR {(liveDashboard?.subscriptions.activeMonthlyRevenue ?? 0).toLocaleString()}
                 </span>
                 <span className="text-[10px] text-slate-500 block mt-1">
-                  {activeSubscriptions.length} active @ LKR 10,000/mo
+                  {liveDashboard?.subscriptions.statusBreakdown.find((item) => item.status === 'active')?.count ?? '—'} active subscriptions
                 </span>
               </div>
 
@@ -344,14 +374,46 @@ export default function SuperAdminView() {
                   Overdue / Past Due
                 </span>
                 <span className="text-xl font-black text-amber-300">
-                  {overdueCount}
+                  {liveOverdueCount}
                 </span>
                 <span className="text-[10px] text-slate-500 block mt-1">
-                  {overdueCount === 0 ? 'All subscriptions current' : 'Requires renewal check'}
+                  {liveOverdueCount === 0 ? 'All subscriptions current' : 'Requires renewal check'}
                 </span>
               </div>
 
             </div>
+
+            {liveDashboard && (
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Facilities</h3>
+                  <p className="text-2xl font-black text-white mt-2">{liveDashboard.facilities.active} <span className="text-sm text-slate-500">/ {liveDashboard.facilities.total} active</span></p>
+                  <p className="text-[10px] text-slate-500 mt-1">Inactive venues: {liveDashboard.venues.inactive}</p>
+                </div>
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Booking status</h3>
+                  <div className="flex flex-wrap gap-2 mt-3">{liveBookingStatus.map((item) => <span key={item.status} className="px-2 py-1 rounded-lg bg-slate-800 text-[10px] text-slate-300">{item.status}: <b className="text-white">{item.count}</b></span>)}</div>
+                </div>
+                <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">Subscription status</h3>
+                  <div className="flex flex-wrap gap-2 mt-3">{liveSubscriptionStatus.map((item) => <span key={item.status} className="px-2 py-1 rounded-lg bg-slate-800 text-[10px] text-slate-300">{item.status}: <b className="text-white">{item.count}</b></span>)}</div>
+                  <p className="text-[10px] text-emerald-300 mt-3">Verified subscription revenue: LKR {liveDashboard.subscriptions.verifiedRevenue.toLocaleString()}</p>
+                </div>
+              </div>
+            )}
+
+            {liveDashboard && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-800"><h3 className="text-sm font-bold text-white">Upcoming bookings</h3><p className="text-[10px] text-slate-500">Asia/Colombo dates · customer contact details omitted</p></div>
+                  <div className="divide-y divide-slate-800">{liveDashboard.bookings.upcoming.length === 0 ? <p className="p-5 text-xs text-slate-500">No upcoming bookings.</p> : liveDashboard.bookings.upcoming.map((booking) => <div key={booking.bookingRef} className="p-4 flex items-center justify-between gap-3 text-xs"><div><p className="font-bold text-white">{booking.venueName} · {booking.facilityName}</p><p className="text-slate-400 mt-1">{booking.bookingDate} · {booking.startTime}–{booking.endTime} · {booking.status}</p></div><span className="font-mono text-emerald-300">LKR {booking.totalPrice.toLocaleString()}</span></div>)}</div>
+                </div>
+                <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-800"><h3 className="text-sm font-bold text-white">Recent activity</h3><p className="text-[10px] text-slate-500">Administrative audit events only</p></div>
+                  <div className="divide-y divide-slate-800">{liveDashboard.recentActivity.length === 0 ? <p className="p-5 text-xs text-slate-500">No audit activity recorded.</p> : liveDashboard.recentActivity.map((event, index) => <div key={`${event.createdAt}-${index}`} className="p-4 text-xs"><p className="font-semibold text-slate-200">{event.action} · {event.targetEntity}</p><p className="text-slate-500 mt-1">{new Date(event.createdAt).toLocaleString('en-LK', { timeZone: 'Asia/Colombo' })} · {event.actorRole}</p></div>)}</div>
+                </div>
+              </div>
+            )}
 
             {/* Fixed Subscription Business Model Information Banner */}
             <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 sm:p-7 shadow-xl space-y-6">
@@ -418,106 +480,8 @@ export default function SuperAdminView() {
 
         {/* ================= TAB 2: VENUES MANAGEMENT ================= */}
         {activeTab === 'venues' && (
-          <div className="space-y-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-3xl overflow-hidden shadow-xl">
-              <div className="px-6 py-4 bg-slate-950/80 border-b border-slate-800 flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
-                    Registered Indoor Sports Venues ({venues.length})
-                  </h3>
-                  <span className="text-xs text-slate-400">
-                    Full marketplace directory with facility breakdown and live activation controls
-                  </span>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300">
-                  <thead className="bg-slate-950 text-slate-400 uppercase text-[10px] tracking-wider border-b border-slate-800">
-                    <tr>
-                      <th className="py-3 px-4">Venue Name</th>
-                      <th className="py-3 px-4">District</th>
-                      <th className="py-3 px-4">Facilities</th>
-                      <th className="py-3 px-4">Sports Offered</th>
-                      <th className="py-3 px-4">Total Bookings</th>
-                      <th className="py-3 px-4">Status</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80">
-                    {venues.map((v) => {
-                      const facCount = facilities.filter(f => f.venueId === v.id).length;
-                      const venueBks = bookings.filter(b => b.venueId === v.id).length;
-
-                      return (
-                        <tr key={v.id} className="hover:bg-slate-950/40">
-                          <td className="py-3.5 px-4 font-bold text-white">
-                            <div className="flex items-center gap-2">
-                              <span>{v.name}</span>
-                              {v.id === 'venue-axion' && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
-                                  Pilot Flagship
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-[11px] text-slate-500 font-normal">{v.address}</span>
-                          </td>
-
-                          <td className="py-3.5 px-4 font-semibold text-slate-300">
-                            {v.district}
-                          </td>
-
-                          <td className="py-3.5 px-4 font-mono font-bold text-slate-200">
-                            {facCount} Facilities
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <div className="flex flex-wrap gap-1">
-                              {v.sportsOffered.map(s => (
-                                <span key={s} className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
-                                  {s}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-
-                          <td className="py-3.5 px-4 font-mono font-bold text-emerald-400">
-                            {venueBks}
-                          </td>
-
-                          <td className="py-3.5 px-4">
-                            <button
-                              onClick={() => toggleVenueActive(v.id)}
-                              className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors ${
-                                v.isActive
-                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                                  : 'bg-slate-800 text-slate-500'
-                              }`}
-                            >
-                              <Power className="w-3 h-3" />
-                              <span>{v.isActive ? 'Active' : 'Disabled'}</span>
-                            </button>
-                          </td>
-
-                          <td className="py-3.5 px-4 text-right">
-                            <Link
-                              href={`/venues/${v.slug}`}
-                              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-                            >
-                              <span>Public Page</span>
-                              <ArrowUpRight className="w-3 h-3" />
-                            </Link>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
+          <LiveSuperAdminVenues />
         )}
-
         {/* ================= TAB 3: SUBSCRIPTIONS & BILLING ================= */}
         {activeTab === 'subscriptions' && (
           <div className="space-y-6">
@@ -998,108 +962,6 @@ export default function SuperAdminView() {
         )}
 
       </div>
-
-      {/* Register Venue Modal */}
-      {isAddVenueOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 animate-in zoom-in-95 duration-150 text-xs">
-            <div>
-              <h3 className="text-base font-bold text-white">Register Partner Venue</h3>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Onboard a new indoor sports arena into the Courtly Sri Lanka platform.
-              </p>
-            </div>
-
-            <form onSubmit={handleCreateVenue} className="space-y-3">
-              <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Venue Business Name *
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Kandy Indoor Turf Arena"
-                  value={newVenueName}
-                  onChange={(e) => setNewVenueName(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-purple-500"
-                  required
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    District *
-                  </label>
-                  <select
-                    value={newVenueDistrict}
-                    onChange={(e) => setNewVenueDistrict(e.target.value as DistrictType)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-purple-500"
-                  >
-                    <option value="Colombo">Colombo</option>
-                    <option value="Kandy">Kandy</option>
-                    <option value="Gampaha">Gampaha</option>
-                    <option value="Kurunegala">Kurunegala</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-400 mb-1">
-                    City / Town *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Peradeniya"
-                    value={newVenueCity}
-                    onChange={(e) => setNewVenueCity(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-purple-500"
-                    required
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Public Hotline
-                </label>
-                <input
-                  type="text"
-                  value={newVenuePhone}
-                  onChange={(e) => setNewVenuePhone(e.target.value)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-purple-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-400 mb-1">
-                  Starting Hourly Rate (LKR)
-                </label>
-                <input
-                  type="number"
-                  value={newVenuePrice}
-                  onChange={(e) => setNewVenuePrice(Number(e.target.value))}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white font-mono focus:outline-none focus:border-purple-500"
-                />
-              </div>
-
-              <div className="pt-3 border-t border-slate-800 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddVenueOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold shadow-md shadow-purple-600/20"
-                >
-                  Create Venue
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Create Venue Admin Account Modal */}
       {isAddAccountOpen && (

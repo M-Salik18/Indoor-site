@@ -1837,48 +1837,28 @@ export async function updateVenueAdminSettings(
   const normalizedClose = closingTime.slice(0, 5);
   const openingHoursLabel = `${format12HourTime(normalizedOpen)} – ${format12HourTime(normalizedClose)}`;
 
-  const venuesUpdate = supabase.from('venues') as unknown as {
-    update: (values: {
-      name: string;
-      district: DistrictType;
-      city: string;
-      address: string;
-      phone: string;
-      email: string;
-      description: string;
-      opening_time: string;
-      closing_time: string;
-      opening_hours: string;
-    }) => {
-      eq: (col: string, val: string) => {
-        select: (columns: string) => {
-          single: <T>() => Promise<{
-            data: T | null;
-            error: { message: string; code?: string } | null;
-          }>;
-        };
-      };
-    };
-  };
-
-  const { data: updated, error: updateError } = await venuesUpdate
-    .update({
-      name,
-      district: input.district,
-      city,
-      address,
-      phone,
-      email,
-      description,
-      opening_time: normalizeSqlTime(normalizedOpen),
-      closing_time: normalizeSqlTime(normalizedClose),
-      opening_hours: openingHoursLabel,
-    })
-    .eq('id', existingVenue.id)
-    .select(
-      'id, name, slug, district, city, address, phone, email, description, hero_image, gallery_images, sports_offered, rating, review_count, opening_time, closing_time, opening_hours, opening_days, amenities, starting_price_per_hour, is_active'
-    )
-    .single<VenueRow>();
+  const invokeVenueRpc = supabase.rpc.bind(supabase) as unknown as (
+    name: string,
+    parameters: Record<string, unknown>
+  ) => Promise<{ data: unknown; error: { message: string; code?: string } | null }>;
+  const { data: updated, error: updateError } = await invokeVenueRpc(
+    'update_venue_admin_settings',
+    {
+      p_venue_id: existingVenue.id,
+      p_payload: {
+        name,
+        district: input.district,
+        city,
+        address,
+        phone,
+        email,
+        description,
+        opening_time: normalizeSqlTime(normalizedOpen),
+        closing_time: normalizeSqlTime(normalizedClose),
+        opening_hours: openingHoursLabel,
+      },
+    }
+  );
 
   if (updateError || !updated) {
     const msg = (updateError?.message ?? '').trim();
@@ -1886,9 +1866,19 @@ export async function updateVenueAdminSettings(
     if (
       lower.includes('cannot update venue operating hours') ||
       lower.includes('opening and closing times') ||
-      lower.includes('closing time must be later')
+      lower.includes('closing time must be later') ||
+      lower.includes('invalid venue operating hours')
     ) {
       throw new VenueAdminMutationError(msg, 409);
+    }
+    if (lower.includes('tenant violation')) {
+      throw new VenueAdminMutationError('You can only update your own venue.', 403);
+    }
+    if (lower.includes('does not exist') || updateError?.code === '42883') {
+      throw new VenueAdminMutationError(
+        'Venue settings hardening migration is not applied on this database yet.',
+        503
+      );
     }
     console.error('[venue-admin-settings] Unexpected update venue error', {
       operation: 'update_venue_settings',
@@ -1901,7 +1891,7 @@ export async function updateVenueAdminSettings(
     );
   }
 
-  return mapVenueRow(updated);
+  return mapVenueRow(updated as VenueRow);
 }
 
 /**
