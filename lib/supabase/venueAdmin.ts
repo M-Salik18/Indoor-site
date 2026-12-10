@@ -2080,3 +2080,1022 @@ export async function collectVenueAdminBookingPayment(
   };
 }
 
+export type PermanentBookingStatus =
+  | 'active'
+  | 'paused'
+  | 'cancelled'
+  | 'completed';
+
+export interface PermanentOccurrenceItem {
+  id: string;
+  bookingRef: string;
+  permanentBookingId: string;
+  facilityId: string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  status: string;
+  paymentStatus: PaymentCollectionStatus;
+  totalPrice: number;
+}
+
+export interface PermanentReleaseItem {
+  id: string;
+  permanentBookingId: string;
+  releaseDate: string;
+  reason: string | null;
+  createdAt: string;
+}
+
+export interface PermanentBookingSeriesItem {
+  id: string;
+  seriesRef: string;
+  venueId: string;
+  facilityId: string;
+  facilityName: string;
+  customerName: string;
+  customerMobile: string;
+  sport: string;
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
+  effectiveFrom: string;
+  effectiveUntil: string | null;
+  durationHours: number;
+  hourlyRate: number;
+  pricePerOccurrence: number;
+  status: PermanentBookingStatus;
+  notes: string | null;
+  createdAt: string;
+  upcomingOccurrences: PermanentOccurrenceItem[];
+  releasedDates: PermanentReleaseItem[];
+}
+
+export interface VenueAdminPermanentBookingsData {
+  venueId: string | null;
+  todayDate: string;
+  series: PermanentBookingSeriesItem[];
+}
+
+interface PermanentBookingDbRow {
+  id: string;
+  series_ref: string;
+  venue_id: string;
+  facility_id: string;
+  customer_name: string;
+  customer_mobile: string;
+  sport: string;
+  day_of_week: number;
+  start_time: string;
+  end_time: string;
+  effective_from: string;
+  effective_until: string | null;
+  duration_hours: number | string;
+  hourly_rate: number | string;
+  price_per_occurrence: number | string;
+  status: string;
+  notes: string | null;
+  created_at: string;
+}
+
+interface PermanentOccurrenceDbRow {
+  id: string;
+  booking_ref: string;
+  permanent_booking_id: string | null;
+  facility_id: string;
+  booking_date: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  payment_status: string;
+  total_price: number | string;
+}
+
+interface PermanentReleaseDbRow {
+  id: string;
+  permanent_booking_id: string;
+  release_date: string;
+  reason: string | null;
+  created_at: string;
+}
+
+const VALID_PERMANENT_STATUSES = new Set<PermanentBookingStatus>([
+  'active',
+  'paused',
+  'cancelled',
+  'completed',
+]);
+
+function normalizePermanentStatus(status: string): PermanentBookingStatus {
+  if (VALID_PERMANENT_STATUSES.has(status as PermanentBookingStatus)) {
+    return status as PermanentBookingStatus;
+  }
+  return 'active';
+}
+
+const SUPABASE_PAGE_SIZE = 1000;
+const SERIES_ID_CHUNK_SIZE = 100;
+
+async function fetchAllSupabasePages<T>(
+  fetchPage: (
+    from: number,
+    to: number
+  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  errorContext: string
+): Promise<T[]> {
+  const rows: T[] = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + SUPABASE_PAGE_SIZE - 1;
+    const { data, error } = await fetchPage(from, to);
+    if (error) {
+      throw new Error(`${errorContext}: ${error.message}`);
+    }
+
+    const batch = data ?? [];
+    rows.push(...batch);
+
+    if (batch.length < SUPABASE_PAGE_SIZE) {
+      break;
+    }
+    from += SUPABASE_PAGE_SIZE;
+  }
+
+  return rows;
+}
+
+function chunkArray<T>(items: T[], chunkSize: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+/**
+ * Fetches read-only permanent/recurring booking series, upcoming materialized
+ * occurrences, and upcoming released dates for the authorized venue.
+ * - Uses authenticated SSR Supabase client (preserving auth.uid() and RLS).
+ * - venue_admin: strictly enforced against profile.venue_id.
+ * - super_admin: may select a valid venueId.
+ */
+export async function getVenueAdminPermanentBookingsData(options?: {
+  venueId?: string | null;
+  status?: string | null;
+  facilityId?: string | null;
+}): Promise<VenueAdminPermanentBookingsData> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  const rawVenueId = options?.venueId?.trim() ?? '';
+  const rawStatus = options?.status?.trim().toLowerCase() ?? '';
+  const rawFacilityId = options?.facilityId?.trim() ?? '';
+
+  if (rawStatus && rawStatus !== 'all') {
+    if (!VALID_PERMANENT_STATUSES.has(rawStatus as PermanentBookingStatus)) {
+      throw new VenueAdminAuthError('Invalid status parameter.', 400);
+    }
+  }
+
+  if (rawFacilityId && rawFacilityId !== 'all') {
+    if (!UUID_REGEX.test(rawFacilityId)) {
+      throw new VenueAdminAuthError('Invalid facilityId parameter.', 400);
+    }
+  }
+
+  let targetVenueId: string | null = null;
+
+  if (profile.role === 'venue_admin') {
+    const assignedVenueId = String(profile.venue_id);
+    if (rawVenueId) {
+      if (!UUID_REGEX.test(rawVenueId)) {
+        throw new VenueAdminAuthError('Invalid venueId parameter.', 400);
+      }
+      if (rawVenueId !== assignedVenueId) {
+        throw new VenueAdminAuthError(
+          'Access denied: venue administrators cannot query another venue.',
+          403
+        );
+      }
+    }
+    targetVenueId = assignedVenueId;
+  } else {
+    if (rawVenueId) {
+      if (!UUID_REGEX.test(rawVenueId)) {
+        throw new VenueAdminAuthError('Invalid venueId parameter.', 400);
+      }
+      const { data: matchedVenue, error: venueError } = await supabase
+        .from('venues')
+        .select('id')
+        .eq('id', rawVenueId)
+        .maybeSingle<{ id: string }>();
+
+      if (venueError) {
+        throw new Error(`Failed to verify venue: ${venueError.message}`);
+      }
+      if (!matchedVenue) {
+        throw new VenueAdminAuthError('Requested venue not found.', 404);
+      }
+      targetVenueId = matchedVenue.id;
+    } else {
+      const { data: firstVenue, error: firstVenueError } = await supabase
+        .from('venues')
+        .select('id')
+        .order('name', { ascending: true })
+        .limit(1)
+        .maybeSingle<{ id: string }>();
+
+      if (firstVenueError) {
+        throw new Error(`Failed to load venues: ${firstVenueError.message}`);
+      }
+      targetVenueId = firstVenue?.id ?? null;
+    }
+  }
+
+  const todayDate = getColomboTodayDateString();
+
+  if (!targetVenueId) {
+    if (rawFacilityId && rawFacilityId !== 'all') {
+      throw new VenueAdminAuthError(
+        'Requested facility not found for this venue.',
+        404
+      );
+    }
+    return {
+      venueId: null,
+      todayDate,
+      series: [],
+    };
+  }
+
+  const resolvedVenueId = targetVenueId;
+
+  const [seriesRows, facilityRows] = await Promise.all([
+    fetchAllSupabasePages<PermanentBookingDbRow>(
+      (from, to) => {
+        let query = supabase
+          .from('permanent_bookings')
+          .select(
+            'id, series_ref, venue_id, facility_id, customer_name, customer_mobile, sport, day_of_week, start_time, end_time, effective_from, effective_until, duration_hours, hourly_rate, price_per_occurrence, status, notes, created_at'
+          )
+          .eq('venue_id', resolvedVenueId)
+          .order('day_of_week', { ascending: true })
+          .order('start_time', { ascending: true })
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: true })
+          .range(from, to);
+
+        if (rawStatus && rawStatus !== 'all') {
+          query = query.eq('status', rawStatus);
+        }
+        if (rawFacilityId && rawFacilityId !== 'all') {
+          query = query.eq('facility_id', rawFacilityId);
+        }
+
+        return query.returns<PermanentBookingDbRow[]>();
+      },
+      'Failed to load permanent bookings'
+    ),
+    fetchAllSupabasePages<{ id: string; name: string }>(
+      (from, to) =>
+        supabase
+          .from('facilities')
+          .select('id, name')
+          .eq('venue_id', resolvedVenueId)
+          .order('id', { ascending: true })
+          .range(from, to)
+          .returns<{ id: string; name: string }[]>(),
+      'Failed to load venue facilities'
+    ),
+  ]);
+
+  const facilityNameById = new Map<string, string>(
+    facilityRows.map((f) => [f.id, f.name])
+  );
+
+  if (rawFacilityId && rawFacilityId !== 'all') {
+    if (!facilityNameById.has(rawFacilityId)) {
+      throw new VenueAdminAuthError(
+        'Requested facility not found for this venue.',
+        404
+      );
+    }
+  }
+
+  const seriesIds = seriesRows.map((row) => row.id);
+
+  const occurrencesBySeries = new Map<string, PermanentOccurrenceItem[]>();
+  const releasesBySeries = new Map<string, PermanentReleaseItem[]>();
+
+  if (seriesIds.length > 0) {
+    const seriesIdChunks = chunkArray(seriesIds, SERIES_ID_CHUNK_SIZE);
+
+    const chunkResults = await Promise.all(
+      seriesIdChunks.map(async (chunkIds) => {
+        const [occurrences, releases] = await Promise.all([
+          fetchAllSupabasePages<PermanentOccurrenceDbRow>(
+            (from, to) =>
+              supabase
+                .from('bookings')
+                .select(
+                  'id, booking_ref, permanent_booking_id, facility_id, booking_date, start_time, end_time, status, payment_status, total_price'
+                )
+                .eq('venue_id', resolvedVenueId)
+                .eq('reservation_type', 'permanent_instance')
+                .gte('booking_date', todayDate)
+                .in('permanent_booking_id', chunkIds)
+                .order('booking_date', { ascending: true })
+                .order('start_time', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to)
+                .returns<PermanentOccurrenceDbRow[]>(),
+            'Failed to load permanent booking occurrences'
+          ),
+          fetchAllSupabasePages<PermanentReleaseDbRow>(
+            (from, to) =>
+              supabase
+                .from('permanent_booking_releases')
+                .select('id, permanent_booking_id, release_date, reason, created_at')
+                .eq('venue_id', resolvedVenueId)
+                .gte('release_date', todayDate)
+                .in('permanent_booking_id', chunkIds)
+                .order('release_date', { ascending: true })
+                .order('id', { ascending: true })
+                .range(from, to)
+                .returns<PermanentReleaseDbRow[]>(),
+            'Failed to load permanent booking releases'
+          ),
+        ]);
+
+        return { occurrences, releases };
+      })
+    );
+
+    const allOccurrences = chunkResults.flatMap((c) => c.occurrences);
+    const allReleases = chunkResults.flatMap((c) => c.releases);
+
+    allOccurrences.sort((a, b) => {
+      const dateCmp = a.booking_date.localeCompare(b.booking_date);
+      if (dateCmp !== 0) return dateCmp;
+      return String(a.start_time).localeCompare(String(b.start_time));
+    });
+
+    allReleases.sort((a, b) => a.release_date.localeCompare(b.release_date));
+
+    for (const row of allOccurrences) {
+      if (!row.permanent_booking_id) continue;
+      const list = occurrencesBySeries.get(row.permanent_booking_id) ?? [];
+      list.push({
+        id: row.id,
+        bookingRef: row.booking_ref,
+        permanentBookingId: row.permanent_booking_id,
+        facilityId: row.facility_id,
+        date: row.booking_date,
+        startTime: String(row.start_time).slice(0, 5),
+        endTime: String(row.end_time).slice(0, 5),
+        status: row.status,
+        paymentStatus: normalizePaymentStatus(row.payment_status),
+        totalPrice: Number(row.total_price ?? 0),
+      });
+      occurrencesBySeries.set(row.permanent_booking_id, list);
+    }
+
+    for (const row of allReleases) {
+      const list = releasesBySeries.get(row.permanent_booking_id) ?? [];
+      list.push({
+        id: row.id,
+        permanentBookingId: row.permanent_booking_id,
+        releaseDate: row.release_date,
+        reason: row.reason,
+        createdAt: row.created_at,
+      });
+      releasesBySeries.set(row.permanent_booking_id, list);
+    }
+  }
+
+  return {
+    venueId: targetVenueId,
+    todayDate,
+    series: seriesRows.map((row) => ({
+      id: row.id,
+      seriesRef: row.series_ref,
+      venueId: row.venue_id,
+      facilityId: row.facility_id,
+      facilityName: facilityNameById.get(row.facility_id) ?? 'Unknown Facility',
+      customerName: row.customer_name,
+      customerMobile: row.customer_mobile,
+      sport: row.sport,
+      dayOfWeek: Number(row.day_of_week),
+      startTime: String(row.start_time).slice(0, 5),
+      endTime: String(row.end_time).slice(0, 5),
+      effectiveFrom: row.effective_from,
+      effectiveUntil: row.effective_until,
+      durationHours: Number(row.duration_hours),
+      hourlyRate: Number(row.hourly_rate),
+      pricePerOccurrence: Number(row.price_per_occurrence),
+      status: normalizePermanentStatus(row.status),
+      notes: row.notes,
+      createdAt: row.created_at,
+      upcomingOccurrences: occurrencesBySeries.get(row.id) ?? [],
+      releasedDates: releasesBySeries.get(row.id) ?? [],
+    })),
+  };
+}
+
+export interface CreatePermanentBookingSeriesInput {
+  facilityId: string;
+  customerName: string;
+  customerMobile: string;
+  sport: string;
+  dayOfWeek: number;
+  startTime: string;
+  endTime: string;
+  effectiveFrom: string;
+  effectiveUntil?: string | null;
+  notes?: string;
+}
+
+export interface PermanentSeriesMutationResult {
+  series: PermanentBookingSeriesItem;
+  affectedOccurrences: number;
+}
+
+type PermanentSeriesRpcInvoker = (
+  fn: string,
+  params: Record<string, unknown>
+) => Promise<{
+  data: unknown;
+  error: { message: string; code?: string } | null;
+}>;
+
+function mapPermanentBookingRpcError(
+  operation:
+    | 'create_permanent_booking_series'
+    | 'pause_permanent_booking_series'
+    | 'resume_permanent_booking_series'
+    | 'cancel_permanent_booking_series'
+    | 'release_permanent_booking_occurrence'
+    | 'unrelease_permanent_booking_occurrence',
+  error: { message: string; code?: string }
+): VenueAdminMutationError {
+  const normalized = (error.message || '').trim();
+  const lower = normalized.toLowerCase();
+
+  if (lower.includes('not found')) {
+    return new VenueAdminMutationError(normalized, 404);
+  }
+  if (
+    lower.includes('tenant violation') ||
+    lower.includes('access denied') ||
+    lower.includes('unauthorized') ||
+    lower.includes('permission')
+  ) {
+    return new VenueAdminMutationError(normalized, 403);
+  }
+  if (
+    lower.includes('overlaps') ||
+    lower.includes('conflicts') ||
+    lower.includes('reserved by') ||
+    lower.includes('cannot pause') ||
+    lower.includes('cannot resume') ||
+    lower.includes('cannot cancel') ||
+    lower.includes('cannot reclaim') ||
+    lower.includes('already claimed') ||
+    lower.includes('no confirmed occurrence') ||
+    lower.includes('no released occurrence') ||
+    error.code === '23P01'
+  ) {
+    return new VenueAdminMutationError(normalized, 409);
+  }
+  if (
+    lower.includes('required') ||
+    lower.includes('sri lankan mobile') ||
+    lower.includes('not offered') ||
+    lower.includes('day of week') ||
+    lower.includes('aligned') ||
+    lower.includes('duration') ||
+    lower.includes('opening time') ||
+    lower.includes('closing time') ||
+    lower.includes('operating hours') ||
+    lower.includes('in the past') ||
+    lower.includes('past occurrence') ||
+    lower.includes('does not match the recurring day') ||
+    lower.includes('outside the active effective range') ||
+    lower.includes('has already started') ||
+    lower.includes('earlier than start date') ||
+    lower.includes('no occurrence') ||
+    lower.includes('effective end date') ||
+    lower.includes('inactive') ||
+    lower.includes('pricing') ||
+    lower.includes('must be after start time')
+  ) {
+    return new VenueAdminMutationError(normalized, 400);
+  }
+
+  console.error('[venue-admin-permanent-booking] Unexpected RPC error', {
+    operation,
+    code: error.code ?? 'unknown',
+    message: normalized || 'Unknown database error',
+  });
+
+  return new VenueAdminMutationError(
+    'Unable to complete recurring booking operation due to an unexpected server error.',
+    500
+  );
+}
+
+function mapRawPermanentSeriesRow(
+  row: Record<string, unknown>,
+  facilityName = 'Court'
+): PermanentBookingSeriesItem {
+  return {
+    id: String(row.id ?? ''),
+    seriesRef: String(row.series_ref ?? ''),
+    venueId: String(row.venue_id ?? ''),
+    facilityId: String(row.facility_id ?? ''),
+    facilityName,
+    customerName: String(row.customer_name ?? ''),
+    customerMobile: String(row.customer_mobile ?? ''),
+    sport: String(row.sport ?? ''),
+    dayOfWeek: Number(row.day_of_week ?? 0),
+    startTime: String(row.start_time ?? '').slice(0, 5),
+    endTime: String(row.end_time ?? '').slice(0, 5),
+    effectiveFrom: String(row.effective_from ?? ''),
+    effectiveUntil: row.effective_until ? String(row.effective_until) : null,
+    durationHours: Number(row.duration_hours ?? 0),
+    hourlyRate: Number(row.hourly_rate ?? 0),
+    pricePerOccurrence: Number(row.price_per_occurrence ?? 0),
+    status: normalizePermanentStatus(String(row.status ?? 'active')),
+    notes: row.notes ? String(row.notes) : null,
+    createdAt: String(row.created_at ?? ''),
+    upcomingOccurrences: [],
+    releasedDates: [],
+  };
+}
+
+/**
+ * Creates a new recurring permanent booking series via the hardened
+ * create_permanent_booking_series RPC using the authenticated SSR client.
+ */
+export async function createVenueAdminPermanentBookingSeries(
+  input: CreatePermanentBookingSeriesInput,
+  requestedVenueId?: string | null
+): Promise<PermanentBookingSeriesItem> {
+  const { supabase, profile } = await requireAuthenticatedAdmin();
+
+  const facilityId = (input.facilityId || '').trim();
+  const customerName = (input.customerName || '').trim();
+  const customerMobile = (input.customerMobile || '').trim();
+  const sport = (input.sport || '').trim();
+  const dayOfWeek = Number(input.dayOfWeek);
+  const startTime = (input.startTime || '').trim();
+  const endTime = (input.endTime || '').trim();
+  const effectiveFrom = (input.effectiveFrom || '').trim();
+  const effectiveUntil = input.effectiveUntil?.trim() || null;
+  const notes = input.notes?.trim() || null;
+
+  if (!isValidUuid(facilityId)) {
+    throw new VenueAdminMutationError('Invalid facilityId.', 400);
+  }
+  if (!customerName || customerName.length > 100) {
+    throw new VenueAdminMutationError(
+      'Customer name is required and must be 100 characters or fewer.',
+      400
+    );
+  }
+  if (!isValidSriLankanMobile(customerMobile)) {
+    throw new VenueAdminMutationError(
+      'Valid Sri Lankan mobile number required (e.g., 0771234567 or +94771234567).',
+      400
+    );
+  }
+  if (!sport) {
+    throw new VenueAdminMutationError('Sport is required.', 400);
+  }
+  if (!Number.isInteger(dayOfWeek) || dayOfWeek < 0 || dayOfWeek > 6) {
+    throw new VenueAdminMutationError(
+      'Day of week must be an integer between 0 (Sunday) and 6 (Saturday).',
+      400
+    );
+  }
+  if (!isValidSlotTime(startTime) || !isValidSlotTime(endTime)) {
+    throw new VenueAdminMutationError(
+      'Start and end times must be valid 30-minute intervals.',
+      400
+    );
+  }
+  if (!isValidBookingDate(effectiveFrom)) {
+    throw new VenueAdminMutationError(
+      'Effective start date must be a valid YYYY-MM-DD date.',
+      400
+    );
+  }
+  if (effectiveUntil !== null && !isValidBookingDate(effectiveUntil)) {
+    throw new VenueAdminMutationError(
+      'Effective end date must be a valid YYYY-MM-DD date.',
+      400
+    );
+  }
+  if (effectiveUntil !== null && effectiveUntil < effectiveFrom) {
+    throw new VenueAdminMutationError(
+      'Effective end date cannot be earlier than effective start date.',
+      400
+    );
+  }
+  if (notes && notes.length > 300) {
+    throw new VenueAdminMutationError(
+      'Notes must be 300 characters or fewer.',
+      400
+    );
+  }
+
+  const { data: facilityRow, error: facilityError } = await supabase
+    .from('facilities')
+    .select('id, venue_id, name, is_active')
+    .eq('id', facilityId)
+    .maybeSingle<{ id: string; venue_id: string; name: string; is_active: boolean }>();
+
+  if (facilityError) {
+    throw new VenueAdminMutationError('Unable to verify facility.', 500);
+  }
+  if (!facilityRow) {
+    throw new VenueAdminMutationError('Facility not found.', 404);
+  }
+
+  if (profile.role === 'venue_admin') {
+    if (String(profile.venue_id) !== facilityRow.venue_id) {
+      throw new VenueAdminAuthError(
+        'Access denied: facility belongs to another venue.',
+        403
+      );
+    }
+  } else if (requestedVenueId && requestedVenueId.trim()) {
+    const trimmedVenueId = requestedVenueId.trim();
+    if (!UUID_REGEX.test(trimmedVenueId)) {
+      throw new VenueAdminMutationError('Invalid venueId parameter.', 400);
+    }
+    if (trimmedVenueId !== facilityRow.venue_id) {
+      throw new VenueAdminMutationError(
+        'Selected facility does not belong to the active venue.',
+        400
+      );
+    }
+  }
+
+  const [y, m, d] = effectiveFrom.split('-').map(Number);
+  const startUtc = new Date(Date.UTC(y, m - 1, d));
+  const offsetDays = (dayOfWeek - startUtc.getUTCDay() + 7) % 7;
+  startUtc.setUTCDate(startUtc.getUTCDate() + offsetDays);
+  const testDate = startUtc.toISOString().slice(0, 10);
+
+  if (effectiveUntil !== null && testDate > effectiveUntil) {
+    throw new VenueAdminMutationError(
+      'No occurrence of the selected weekday falls within the effective date range.',
+      400
+    );
+  }
+
+  try {
+    await verifyFacilityPricingCoverage(
+      supabase,
+      facilityId,
+      testDate,
+      startTime,
+      endTime
+    );
+  } catch (err: unknown) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : 'Pricing is not configured for this facility and selected time window.';
+    throw new VenueAdminMutationError(message, 400);
+  }
+
+  const normalizedMobile = normalizeSriLankanPhone(customerMobile);
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as PermanentSeriesRpcInvoker;
+
+  const { data, error } = await invokeRpc('create_permanent_booking_series', {
+    p_facility_id: facilityId,
+    p_customer_name: customerName,
+    p_customer_mobile: normalizedMobile,
+    p_sport: sport,
+    p_day_of_week: dayOfWeek,
+    p_start_time: startTime,
+    p_end_time: endTime,
+    p_effective_from: effectiveFrom,
+    p_effective_until: effectiveUntil,
+    p_notes: notes,
+  });
+
+  if (error) {
+    throw mapPermanentBookingRpcError('create_permanent_booking_series', error);
+  }
+
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  if (!row.id) {
+    throw new VenueAdminMutationError(
+      'Unexpected response when creating recurring series.',
+      500
+    );
+  }
+
+  return mapRawPermanentSeriesRow(row, facilityRow.name);
+}
+
+/**
+ * Pauses an active recurring series via pause_permanent_booking_series RPC.
+ */
+export async function pauseVenueAdminPermanentBookingSeries(
+  seriesId: string,
+  reason?: string
+): Promise<PermanentSeriesMutationResult> {
+  const { supabase } = await requireAuthenticatedAdmin();
+  const trimmedId = (seriesId || '').trim();
+  if (!isValidUuid(trimmedId)) {
+    throw new VenueAdminMutationError('Invalid recurring series ID.', 400);
+  }
+
+  let normalizedReason: string | null = null;
+  if (reason !== undefined && reason !== null) {
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length > 250) {
+      throw new VenueAdminMutationError(
+        'Pause reason must be 250 characters or fewer.',
+        400
+      );
+    }
+    normalizedReason = trimmedReason.length > 0 ? trimmedReason : null;
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as PermanentSeriesRpcInvoker;
+  const { data, error } = await invokeRpc('pause_permanent_booking_series', {
+    p_permanent_booking_id: trimmedId,
+    p_reason: normalizedReason,
+  });
+
+  if (error) {
+    throw mapPermanentBookingRpcError('pause_permanent_booking_series', error);
+  }
+
+  const payload = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  const seriesRow = (
+    payload.series && typeof payload.series === 'object' ? payload.series : {}
+  ) as Record<string, unknown>;
+
+  if (!seriesRow.id) {
+    throw new VenueAdminMutationError(
+      'Unexpected response when pausing recurring series.',
+      500
+    );
+  }
+
+  return {
+    series: mapRawPermanentSeriesRow(seriesRow),
+    affectedOccurrences: Number(payload.cancelled_occurrences ?? 0),
+  };
+}
+
+/**
+ * Resumes a paused recurring series via resume_permanent_booking_series RPC.
+ */
+export async function resumeVenueAdminPermanentBookingSeries(
+  seriesId: string
+): Promise<PermanentSeriesMutationResult> {
+  const { supabase } = await requireAuthenticatedAdmin();
+  const trimmedId = (seriesId || '').trim();
+  if (!isValidUuid(trimmedId)) {
+    throw new VenueAdminMutationError('Invalid recurring series ID.', 400);
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as PermanentSeriesRpcInvoker;
+  const { data, error } = await invokeRpc('resume_permanent_booking_series', {
+    p_permanent_booking_id: trimmedId,
+  });
+
+  if (error) {
+    throw mapPermanentBookingRpcError('resume_permanent_booking_series', error);
+  }
+
+  const payload = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  const seriesRow = (
+    payload.series && typeof payload.series === 'object' ? payload.series : {}
+  ) as Record<string, unknown>;
+
+  if (!seriesRow.id) {
+    throw new VenueAdminMutationError(
+      'Unexpected response when resuming recurring series.',
+      500
+    );
+  }
+
+  const reactivated = Number(payload.reactivated_occurrences ?? 0);
+  const newlyMaterialized = Number(payload.newly_materialized_occurrences ?? 0);
+
+  return {
+    series: mapRawPermanentSeriesRow(seriesRow),
+    affectedOccurrences: reactivated + newlyMaterialized,
+  };
+}
+
+/**
+ * Cancels an active or paused recurring series via cancel_permanent_booking_series RPC.
+ */
+export async function cancelVenueAdminPermanentBookingSeries(
+  seriesId: string,
+  reason?: string
+): Promise<PermanentSeriesMutationResult> {
+  const { supabase } = await requireAuthenticatedAdmin();
+  const trimmedId = (seriesId || '').trim();
+  if (!isValidUuid(trimmedId)) {
+    throw new VenueAdminMutationError('Invalid recurring series ID.', 400);
+  }
+
+  let normalizedReason: string | null = null;
+  if (reason !== undefined && reason !== null) {
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length > 250) {
+      throw new VenueAdminMutationError(
+        'Cancellation reason must be 250 characters or fewer.',
+        400
+      );
+    }
+    normalizedReason = trimmedReason.length > 0 ? trimmedReason : null;
+  }
+
+  const invokeRpc = supabase.rpc.bind(supabase) as unknown as PermanentSeriesRpcInvoker;
+  const { data, error } = await invokeRpc('cancel_permanent_booking_series', {
+    p_permanent_booking_id: trimmedId,
+    p_reason: normalizedReason,
+  });
+
+  if (error) {
+    throw mapPermanentBookingRpcError('cancel_permanent_booking_series', error);
+  }
+
+  const payload = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  const seriesRow = (
+    payload.series && typeof payload.series === 'object' ? payload.series : {}
+  ) as Record<string, unknown>;
+
+  if (!seriesRow.id) {
+    throw new VenueAdminMutationError(
+      'Unexpected response when cancelling recurring series.',
+      500
+    );
+  }
+
+  return {
+    series: mapRawPermanentSeriesRow(seriesRow),
+    affectedOccurrences: Number(payload.cancelled_occurrences ?? 0),
+  };
+}
+
+/**
+ * Releases an individual upcoming materialized occurrence so casual customers
+ * can book that slot, via release_permanent_booking_occurrence RPC.
+ */
+export async function releaseVenueAdminPermanentBookingOccurrence(
+  seriesId: string,
+  releaseDate: string,
+  reason?: string
+): Promise<PermanentReleaseItem> {
+  const { supabase } = await requireAuthenticatedAdmin();
+
+  const trimmedSeriesId = (seriesId || '').trim();
+  const trimmedDate = (releaseDate || '').trim();
+
+  if (!isValidUuid(trimmedSeriesId)) {
+    throw new VenueAdminMutationError('Invalid recurring series ID.', 400);
+  }
+  if (!isValidBookingDate(trimmedDate)) {
+    throw new VenueAdminMutationError(
+      'Release date must be a valid YYYY-MM-DD date.',
+      400
+    );
+  }
+
+  let normalizedReason: string | undefined;
+  if (reason !== undefined && reason !== null) {
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length > 250) {
+      throw new VenueAdminMutationError(
+        'Release reason must be 250 characters or fewer.',
+        400
+      );
+    }
+    if (trimmedReason.length > 0) {
+      normalizedReason = trimmedReason;
+    }
+  }
+
+  const invokeRpc = supabase.rpc.bind(
+    supabase
+  ) as unknown as PermanentSeriesRpcInvoker;
+
+  const rpcParams: Record<string, unknown> = {
+    p_permanent_booking_id: trimmedSeriesId,
+    p_release_date: trimmedDate,
+  };
+  if (normalizedReason !== undefined) {
+    rpcParams.p_reason = normalizedReason;
+  }
+
+  const { data, error } = await invokeRpc(
+    'release_permanent_booking_occurrence',
+    rpcParams
+  );
+
+  if (error) {
+    throw mapPermanentBookingRpcError(
+      'release_permanent_booking_occurrence',
+      error
+    );
+  }
+
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+  if (!row.id || !row.release_date) {
+    throw new VenueAdminMutationError(
+      'Unexpected response when releasing recurring occurrence.',
+      500
+    );
+  }
+
+  return {
+    id: String(row.id),
+    permanentBookingId: String(row.permanent_booking_id ?? trimmedSeriesId),
+    releaseDate: String(row.release_date),
+    reason: row.reason ? String(row.reason) : null,
+    createdAt: String(row.created_at ?? ''),
+  };
+}
+
+/**
+ * Restores (reclaims) a previously released occurrence via
+ * unrelease_permanent_booking_occurrence RPC.
+ */
+export async function unreleaseVenueAdminPermanentBookingOccurrence(
+  seriesId: string,
+  releaseDate: string
+): Promise<{ success: boolean; message: string }> {
+  const { supabase } = await requireAuthenticatedAdmin();
+
+  const trimmedSeriesId = (seriesId || '').trim();
+  const trimmedDate = (releaseDate || '').trim();
+
+  if (!isValidUuid(trimmedSeriesId)) {
+    throw new VenueAdminMutationError('Invalid recurring series ID.', 400);
+  }
+  if (!isValidBookingDate(trimmedDate)) {
+    throw new VenueAdminMutationError(
+      'Release date must be a valid YYYY-MM-DD date.',
+      400
+    );
+  }
+
+  const invokeRpc = supabase.rpc.bind(
+    supabase
+  ) as unknown as PermanentSeriesRpcInvoker;
+
+  const { data, error } = await invokeRpc(
+    'unrelease_permanent_booking_occurrence',
+    {
+      p_permanent_booking_id: trimmedSeriesId,
+      p_release_date: trimmedDate,
+    }
+  );
+
+  if (error) {
+    throw mapPermanentBookingRpcError(
+      'unrelease_permanent_booking_occurrence',
+      error
+    );
+  }
+
+  const row = (data && typeof data === 'object' ? data : {}) as Record<
+    string,
+    unknown
+  >;
+
+  return {
+    success: Boolean(row.success ?? true),
+    message: String(
+      row.message ?? `Occurrence on ${trimmedDate} restored successfully.`
+    ),
+  };
+}
+

@@ -12,6 +12,7 @@ import LiveAdminBookingModal, {
 import PricingEditor from '@/components/admin/PricingEditor';
 import FacilityManager from '@/components/admin/FacilityManager';
 import VenueSettingsEditor from '@/components/admin/VenueSettingsEditor';
+import PermanentBookingsViewer from '@/components/admin/PermanentBookingsViewer';
 import { useRouter } from 'next/navigation';
 import {
   Building2,
@@ -29,6 +30,7 @@ import {
   AlertCircle,
   RefreshCw,
   Loader2,
+  Repeat,
 } from 'lucide-react';
 
 export interface ServerAdminContext {
@@ -73,7 +75,7 @@ export default function VenueAdminView({
   );
   const activeVenueId = isVenueAdmin ? (lockedVenueId ?? '') : (isSuperAdmin ? (liveData?.venue?.id ?? selectedVenueId) : '');
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'pricing' | 'facilities' | 'settings'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'bookings' | 'recurring' | 'pricing' | 'facilities' | 'settings'>('overview');
 
   // Booking filters
   const [filterFacilityId, setFilterFacilityId] = useState<string>('all');
@@ -239,11 +241,11 @@ export default function VenueAdminView({
         setLiveData((prev) =>
           prev
             ? {
-                ...prev,
-                bookings: prev.bookings.map((b) =>
-                  b.id === bookingId ? { ...b, status: nextStatus } : b
-                ),
-              }
+              ...prev,
+              bookings: prev.bookings.map((b) =>
+                b.id === bookingId ? { ...b, status: nextStatus } : b
+              ),
+            }
             : prev
         );
         setInspectedBooking((prev) =>
@@ -312,28 +314,28 @@ export default function VenueAdminView({
         setLiveData((prev) =>
           prev
             ? {
-                ...prev,
-                bookings: prev.bookings.map((b) =>
-                  b.id === bookingId
-                    ? {
-                        ...b,
-                        paymentStatus: 'collected_at_venue',
-                        paymentCollectedAt: collectedAt ?? b.paymentCollectedAt,
-                        notes: updatedNotes ?? b.notes,
-                      }
-                    : b
-                ),
-              }
+              ...prev,
+              bookings: prev.bookings.map((b) =>
+                b.id === bookingId
+                  ? {
+                    ...b,
+                    paymentStatus: 'collected_at_venue',
+                    paymentCollectedAt: collectedAt ?? b.paymentCollectedAt,
+                    notes: updatedNotes ?? b.notes,
+                  }
+                  : b
+              ),
+            }
             : prev
         );
         setInspectedBooking((prev) =>
           prev && prev.id === bookingId
             ? {
-                ...prev,
-                paymentStatus: 'collected_at_venue',
-                paymentCollectedAt: collectedAt ?? prev.paymentCollectedAt,
-                notes: updatedNotes ?? prev.notes,
-              }
+              ...prev,
+              paymentStatus: 'collected_at_venue',
+              paymentCollectedAt: collectedAt ?? prev.paymentCollectedAt,
+              notes: updatedNotes ?? prev.notes,
+            }
             : prev
         );
         setMutationWarning(
@@ -538,6 +540,7 @@ export default function VenueAdminView({
           {([
             { id: 'overview' as const, label: 'Dashboard Overview', icon: Calendar },
             { id: 'bookings' as const, label: `Manage Bookings (${venueBookings.length})`, icon: Clock },
+            { id: 'recurring' as const, label: 'Recurring Bookings', icon: Repeat },
             { id: 'pricing' as const, label: 'Hourly Pricing Engine', icon: DollarSign },
             { id: 'facilities' as const, label: `Facilities (${venueFacilities.length})`, icon: Layers },
             { id: 'settings' as const, label: 'Venue Settings', icon: Settings },
@@ -549,8 +552,8 @@ export default function VenueAdminView({
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
                 className={`flex items-center gap-2 px-4 py-2.5 rounded-xl font-bold text-xs whitespace-nowrap transition-all ${isActive
-                    ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
+                  ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                  : 'text-slate-400 hover:text-white hover:bg-slate-800/60'
                   }`}
               >
                 <Icon className="w-4 h-4" />
@@ -854,9 +857,9 @@ export default function VenueAdminView({
                         {/* Status */}
                         <td className="py-3.5 px-4">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${b.status === 'confirmed' ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30' :
-                              b.status === 'completed' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' :
-                                b.status === 'cancelled' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' :
-                                  'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            b.status === 'completed' ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' :
+                              b.status === 'cancelled' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' :
+                                'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                             }`}>
                             {b.status}
                           </span>
@@ -865,8 +868,8 @@ export default function VenueAdminView({
                         {/* Payment */}
                         <td className="py-3.5 px-4">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${b.paymentStatus === 'collected_at_venue'
-                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                              : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
                             }`}>
                             {b.paymentStatus === 'collected_at_venue' ? 'Collected' : 'Pending'}
                           </span>
@@ -896,6 +899,17 @@ export default function VenueAdminView({
             </div>
 
           </div>
+        )}
+
+        {/* ================= TAB 2B: RECURRING BOOKINGS ================= */}
+        {activeTab === 'recurring' && (
+          <PermanentBookingsViewer
+            venue={currentVenue}
+            venueId={activeVenueId}
+            facilities={venueFacilities}
+            isSuperAdmin={isSuperAdmin}
+            onBookingsChanged={refreshLiveDashboard}
+          />
         )}
 
         {/* ================= TAB 3: PRICING RULES (SECTION 10) ================= */}

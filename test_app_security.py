@@ -362,6 +362,54 @@ def test_application_security() -> None:
     else:
         errors.append("Check 27 FAILED: Missing pricing coverage validation in one or more booking/price paths.")
 
+    # 28. Batch 8A-3: Recurring Booking Creation & Lifecycle Security
+    perm_route = Path("app/api/admin/permanent-bookings/route.ts").read_text(encoding="utf-8")
+    pause_route = Path("app/api/admin/permanent-bookings/[seriesId]/pause/route.ts").read_text(encoding="utf-8")
+    resume_route = Path("app/api/admin/permanent-bookings/[seriesId]/resume/route.ts").read_text(encoding="utf-8")
+    cancel_route = Path("app/api/admin/permanent-bookings/[seriesId]/cancel/route.ts").read_text(encoding="utf-8")
+    perm_modal = Path("components/admin/LivePermanentBookingModal.tsx").read_text(encoding="utf-8")
+    perm_viewer = Path("components/admin/PermanentBookingsViewer.tsx").read_text(encoding="utf-8")
+    create_perm_idx = venue_admin_service.find("export async function createVenueAdminPermanentBookingSeries")
+
+    if (
+        create_perm_idx != -1
+        and "verifyFacilityPricingCoverage" in venue_admin_service[create_perm_idx:]
+        and "createAdminClient" not in venue_admin_service
+        and "SUPABASE_SERVICE_ROLE_KEY" not in venue_admin_service
+        and "createVenueAdminPermanentBookingSeries" in perm_route
+        and "pauseVenueAdminPermanentBookingSeries" in pause_route
+        and "resumeVenueAdminPermanentBookingSeries" in resume_route
+        and "cancelVenueAdminPermanentBookingSeries" in cancel_route
+        and "useDemo" not in perm_modal
+        and "createAdminClient" not in perm_modal
+        and "useDemo" not in perm_viewer
+        and "createAdminClient" not in perm_viewer
+    ):
+        tests_passed += 1
+        print("✔ Check 28: Batch 8A-3 permanent booking creation & lifecycle APIs/UI enforce auth, pricing coverage, and zero service-role/DemoContext exposure.")
+    else:
+        errors.append("Check 28 FAILED: Batch 8A-3 permanent booking security, pricing coverage, or isolation check failed.")
+
+    # 29. Batch 8A-4: Complete Recurring Workflow Integration (Release/Restore, Stale Request & Double-Submit Guards)
+    release_route = Path("app/api/admin/permanent-bookings/[seriesId]/release/route.ts").read_text(encoding="utf-8")
+    unrelease_route = Path("app/api/admin/permanent-bookings/[seriesId]/unrelease/route.ts").read_text(encoding="utf-8")
+    if (
+        "releaseVenueAdminPermanentBookingOccurrence" in release_route
+        and "unreleaseVenueAdminPermanentBookingOccurrence" in unrelease_route
+        and "release_permanent_booking_occurrence" in venue_admin_service
+        and "unrelease_permanent_booking_occurrence" in venue_admin_service
+        and "AbortController" in perm_viewer
+        and "requestSeqRef" in perm_viewer
+        and "mutatingOccurrenceKey" in perm_viewer
+        and "mutatingSeriesId" in perm_viewer
+        and "confirmOccurrenceAction" in perm_viewer
+        and "onBookingsChanged" in perm_viewer
+    ):
+        tests_passed += 1
+        print("✔ Check 29: Batch 8A-4 occurrence release/restore APIs, stale-request guards, and double-submit protections verified.")
+    else:
+        errors.append("Check 29 FAILED: Batch 8A-4 release/restore integration or reliability guards incomplete.")
+
     print("=================================================================")
     print(f"APP AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")

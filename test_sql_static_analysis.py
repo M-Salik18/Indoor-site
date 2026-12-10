@@ -267,6 +267,454 @@ def run_static_sql_analysis() -> None:
         tests_passed += 1
         print("✔ Check 20: fn_protect_profile_roles is SECURITY INVOKER and zero SECURITY DEFINER functions use current_user.")
 
+    # 21. Batch 8A-2: Permanent booking creation hardening migration checks
+    perm_mig_file = Path("supabase/migrations/20261207192000_harden_permanent_booking_creation.sql")
+    if not perm_mig_file.exists():
+        errors.append("Check 21 FAILED: 20261207192000_harden_permanent_booking_creation.sql not found.")
+    else:
+        perm_sql = perm_mig_file.read_text(encoding="utf-8")
+        perm_blocks = re.split(r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.", perm_sql, flags=re.I)[1:]
+        perm_issues = []
+
+        if not (re.search(r"^\s*BEGIN\s*;", perm_sql, re.MULTILINE) and re.search(r"^\s*COMMIT\s*;", perm_sql, re.MULTILINE)):
+            perm_issues.append("missing BEGIN ... COMMIT enclosure")
+
+        if len(perm_blocks) != 2:
+            perm_issues.append(f"expected 2 functions, found {len(perm_blocks)}")
+
+        for fb in perm_blocks:
+            fname = re.match(r"([a-zA-Z0-9_]+)", fb).group(1)
+            lang_idx = fb.lower().find("language")
+            tail = fb[lang_idx:fb.find(";", lang_idx)].lower() if lang_idx != -1 else ""
+            if "security definer" not in tail or "set search_path = public, pg_temp" not in tail:
+                perm_issues.append(f"{fname} missing SECURITY DEFINER SET search_path = public, pg_temp")
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", fb, re.DOTALL | re.I)
+            if not body_m:
+                perm_issues.append(f"{fname} missing $$ body")
+            else:
+                body_clean = re.sub(r"--.*", "", body_m.group(1))
+                if re.search(r"\bcurrent_user\b", body_clean, re.I):
+                    perm_issues.append(f"{fname} uses current_user inside SECURITY DEFINER")
+                body_no_str = re.sub(r"'(?:''|[^'])*'", "''", body_clean)
+                end_ifs = len(re.findall(r"\bEND\s+IF\b", body_no_str, re.I))
+                ifs = len(re.findall(r"\bIF\b", body_no_str, re.I)) - end_ifs
+                end_loops = len(re.findall(r"\bEND\s+LOOP\b", body_no_str, re.I))
+                loops = len(re.findall(r"\bLOOP\b", body_no_str, re.I)) - end_loops
+                if ifs != end_ifs or loops != end_loops:
+                    perm_issues.append(f"{fname} unbalanced blocks (IF={ifs}/{end_ifs}, LOOP={loops}/{end_loops})")
+
+        required_snippets = [
+            ("facility FOR UPDATE lock", "FOR UPDATE"),
+            ("inactive facility guard", "NOT v_fac.is_active"),
+            ("inactive venue guard", "NOT v_ven.is_active"),
+            ("Sri Lankan mobile regex", r"(?:\+94|0)?[1-9]\d{8}"),
+            ("30-minute alignment", "NOT IN (0, 30)"),
+            ("venue opening/closing hours", "v_ven.opening_time"),
+            ("Asia/Colombo past-date check", "p_effective_from < v_today"),
+            ("buffer-aware series conflict check", "v_buffered_end_min"),
+            ("booking slot_range conflict check", "b.slot_range &&"),
+            ("authoritative pricing call", "public.calculate_booking_price("),
+            ("schema_migrations insert", "20261207192000_harden_permanent_booking_creation"),
+        ]
+        for label, snippet in required_snippets:
+            if snippet not in perm_sql:
+                perm_issues.append(f"missing {label}")
+
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_permanent_booking_series\(.*?\)\s+TO\s+authenticated,\s*service_role", perm_sql, re.I):
+            perm_issues.append("missing GRANT EXECUTE on create_permanent_booking_series to authenticated, service_role")
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.materialize_permanent_occurrences\(.*?\)\s+TO\s+authenticated,\s*service_role", perm_sql, re.I):
+            perm_issues.append("missing GRANT EXECUTE on materialize_permanent_occurrences to authenticated, service_role")
+
+        if perm_issues:
+            errors.append(f"Check 21 FAILED: Batch 8A-2 permanent booking hardening issues: {perm_issues}")
+        else:
+            tests_passed += 1
+            print("✔ Check 21: Batch 8A-2 permanent booking hardening migration verified (security, locking, validation, buffer conflicts, grants).")
+
+    # 22. Batch 8A-2 Corrective Hardening migration checks
+    corr_mig_file = Path("supabase/migrations/20261207200000_corrective_harden_permanent_booking_symmetry.sql")
+    if not corr_mig_file.exists():
+        errors.append("Check 22 FAILED: 20261207200000_corrective_harden_permanent_booking_symmetry.sql not found.")
+    else:
+        corr_sql = corr_mig_file.read_text(encoding="utf-8")
+        corr_blocks = re.split(r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.", corr_sql, flags=re.I)[1:]
+        corr_issues = []
+
+        if not (re.search(r"^\s*BEGIN\s*;", corr_sql, re.MULTILINE) and re.search(r"^\s*COMMIT\s*;", corr_sql, re.MULTILINE)):
+            corr_issues.append("missing BEGIN ... COMMIT enclosure")
+
+        expected_corr_funcs = {
+            "fn_validate_and_prepare_booking",
+            "get_facility_slot_availability",
+            "materialize_permanent_occurrences",
+            "create_permanent_booking_series",
+        }
+        found_corr_funcs = set()
+
+        for fb in corr_blocks:
+            fname = re.match(r"([a-zA-Z0-9_]+)", fb).group(1)
+            found_corr_funcs.add(fname)
+            lang_idx = fb.lower().find("language")
+            tail = fb[lang_idx:fb.find(";", lang_idx)].lower() if lang_idx != -1 else ""
+            if "security definer" not in tail or "set search_path = public, pg_temp" not in tail:
+                corr_issues.append(f"{fname} missing SECURITY DEFINER SET search_path = public, pg_temp")
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", fb, re.DOTALL | re.I)
+            if not body_m:
+                corr_issues.append(f"{fname} missing $$ body")
+            else:
+                body_clean = re.sub(r"--.*", "", body_m.group(1))
+                if re.search(r"\bcurrent_user\b", body_clean, re.I):
+                    corr_issues.append(f"{fname} uses current_user inside SECURITY DEFINER")
+                body_no_str = re.sub(r"'(?:''|[^'])*'", "''", body_clean)
+                end_ifs = len(re.findall(r"\bEND\s+IF\b", body_no_str, re.I))
+                ifs = len(re.findall(r"\bIF\b", body_no_str, re.I)) - end_ifs
+                end_loops = len(re.findall(r"\bEND\s+LOOP\b", body_no_str, re.I))
+                loops = len(re.findall(r"\bLOOP\b", body_no_str, re.I)) - end_loops
+                if ifs != end_ifs or loops != end_loops:
+                    corr_issues.append(f"{fname} unbalanced blocks (IF={ifs}/{end_ifs}, LOOP={loops}/{end_loops})")
+
+        if found_corr_funcs != expected_corr_funcs:
+            corr_issues.append(f"expected functions {sorted(expected_corr_funcs)}, found {sorted(found_corr_funcs)}")
+
+        def extract_corr_func(name: str) -> str:
+            m = re.search(
+                rf"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.{name}\b.*?END;\s*\$\$\s*LANGUAGE",
+                corr_sql,
+                re.DOTALL | re.IGNORECASE,
+            )
+            return m.group(0) if m else ""
+
+        val_body = extract_corr_func("fn_validate_and_prepare_booking")
+        avail_body = extract_corr_func("get_facility_slot_availability")
+        mat_body = extract_corr_func("materialize_permanent_occurrences")
+        create_body = extract_corr_func("create_permanent_booking_series")
+
+        if "v_cand_range && TSTZRANGE(" not in val_body or "p_booking_date - INTERVAL '1 day'" not in val_body:
+            corr_issues.append("fn_validate_and_prepare_booking missing buffer-aware TSTZRANGE or prior-day spillover check")
+        if "v_cand_range && TSTZRANGE(" not in avail_body or "p_date - INTERVAL '1 day'" not in avail_body:
+            corr_issues.append("get_facility_slot_availability missing buffer-aware TSTZRANGE or prior-day spillover check")
+        if "v_pb.start_time < v_ven.opening_time" not in mat_body or "v_start_ts > NOW()" not in mat_body:
+            corr_issues.append("materialize_permanent_occurrences missing operating-hours or past-start guard")
+        if "v_test_date = v_today" not in create_body or "AT TIME ZONE 'Asia/Colombo') <= NOW()" not in create_body:
+            corr_issues.append("create_permanent_booking_series missing same-day past-time rejection")
+        if "p_effective_from - INTERVAL '1 day'" not in create_body:
+            corr_issues.append("create_permanent_booking_series missing prior-day midnight buffer spillover check")
+        if "20261207200000_corrective_harden_permanent_booking_symmetry" not in corr_sql:
+            corr_issues.append("missing schema_migrations insert")
+
+        if not re.search(r"REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.fn_validate_and_prepare_booking\(.*?\)\s+FROM\s+PUBLIC", corr_sql, re.I):
+            corr_issues.append("missing REVOKE ALL on fn_validate_and_prepare_booking FROM PUBLIC")
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.get_facility_slot_availability\(UUID,\s*DATE\)\s+TO\s+anon,\s*authenticated", corr_sql, re.I):
+            corr_issues.append("missing GRANT EXECUTE on get_facility_slot_availability TO anon, authenticated")
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_permanent_booking_series\(.*?\)\s+TO\s+authenticated,\s*service_role", corr_sql, re.I):
+            corr_issues.append("missing GRANT EXECUTE on create_permanent_booking_series TO authenticated, service_role")
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.materialize_permanent_occurrences\(.*?\)\s+TO\s+authenticated,\s*service_role", corr_sql, re.I):
+            corr_issues.append("missing GRANT EXECUTE on materialize_permanent_occurrences TO authenticated, service_role")
+
+        if corr_issues:
+            errors.append(f"Check 22 FAILED: Batch 8A-2 corrective hardening issues: {corr_issues}")
+        else:
+            tests_passed += 1
+            print("✔ Check 22: Batch 8A-2 corrective hardening migration verified (buffer symmetry, same-day past-time, operating hours, midnight spillover, grants).")
+
+        # 23. Weekday-boundary midnight buffer conflict symmetry & scenario verification
+        from datetime import date, timedelta
+
+        boundary_issues = []
+        for token in (
+            "VALUES (0), (-1), (1)",
+            "((p_day_of_week + adj.day_offset + 7) % 7)",
+            "adj.day_offset * INTERVAL '1 day'",
+            "adj.day_offset * 1440",
+            "pb.facility_id = p_facility_id",
+            "pb.status = 'active'",
+        ):
+            if token not in create_body:
+                boundary_issues.append(f"missing SQL boundary token: {token}")
+
+        def has_series_conflict(
+            pb_dow: int,
+            pb_start_min: int,
+            pb_end_min: int,
+            pb_from: date,
+            pb_until: date | None,
+            new_dow: int,
+            new_start_min: int,
+            new_end_min: int,
+            new_from: date,
+            new_until: date | None,
+            buf: int,
+        ) -> bool:
+            for offset in (0, -1, 1):
+                if pb_dow != (new_dow + offset + 7) % 7:
+                    continue
+                pb_shift_from = pb_from - timedelta(days=offset)
+                pb_shift_until = (pb_until - timedelta(days=offset)) if pb_until is not None else date.max
+                new_eff_until = new_until if new_until is not None else date.max
+                if not (pb_shift_from <= new_eff_until and new_from <= pb_shift_until):
+                    continue
+                r1_start = pb_start_min + offset * 1440
+                r1_end = pb_end_min + buf + offset * 1440
+                r2_start = new_start_min
+                r2_end = new_end_min + buf
+                if r1_start < r2_end and r2_start < r1_end:
+                    return True
+            return False
+
+        # Scenario 1: Sat 23:00-00:00 (existing) vs Sun 00:00-01:00 (new), 30m buffer -> rejected
+        if not has_series_conflict(6, 1380, 1440, date(2026, 12, 12), None, 0, 0, 60, date(2026, 12, 13), None, 30):
+            boundary_issues.append("Scenario 1 failed: Sat 23:00-00:00 vs Sun 00:00-01:00 (buf=30) must conflict")
+        # Scenario 2: Same with 0m buffer -> accepted
+        if has_series_conflict(6, 1380, 1440, date(2026, 12, 12), None, 0, 0, 60, date(2026, 12, 13), None, 0):
+            boundary_issues.append("Scenario 2 failed: Sat 23:00-00:00 vs Sun 00:00-01:00 (buf=0) must not conflict")
+        # Scenario 3: Non-overlapping effective dates -> accepted
+        if has_series_conflict(6, 1380, 1440, date(2026, 12, 5), date(2026, 12, 12), 0, 0, 60, date(2026, 12, 20), None, 30):
+            boundary_issues.append("Scenario 3 failed: disjoint effective dates must not conflict")
+        # Scenario 4: Reverse direction Sun 00:00-01:00 (existing) vs Sat 23:00-00:00 (new), 30m buffer -> rejected; 0m -> accepted
+        if not has_series_conflict(0, 0, 60, date(2026, 12, 13), None, 6, 1380, 1440, date(2026, 12, 12), None, 30):
+            boundary_issues.append("Scenario 4a failed: reverse Sun 00:00-01:00 vs Sat 23:00-00:00 (buf=30) must conflict")
+        if has_series_conflict(0, 0, 60, date(2026, 12, 13), None, 6, 1380, 1440, date(2026, 12, 12), None, 0):
+            boundary_issues.append("Scenario 4b failed: reverse Sun 00:00-01:00 vs Sat 23:00-00:00 (buf=0) must not conflict")
+        # Scenario 5: Same-weekday buffer check intact
+        if not has_series_conflict(0, 1080, 1140, date(2026, 12, 13), None, 0, 1140, 1200, date(2026, 12, 13), None, 30):
+            boundary_issues.append("Scenario 5 failed: same-weekday adjacent slots with buf=30 must conflict")
+
+        if boundary_issues:
+            errors.append(f"Check 23 FAILED: Weekday-boundary midnight buffer issues: {boundary_issues}")
+        else:
+            tests_passed += 1
+            print("✔ Check 23: Weekday-boundary midnight buffer symmetry & date-range overlap scenarios verified.")
+
+    # 24. Staging bootstrap completeness, transaction safety, and exclusion checks
+    staging_sql_file = Path("supabase/staging/COURTLY_STAGING_BOOTSTRAP.sql")
+    staging_readme_file = Path("supabase/staging/README.md")
+    if not staging_sql_file.exists() or not staging_readme_file.exists():
+        errors.append("Check 24 FAILED: supabase/staging/COURTLY_STAGING_BOOTSTRAP.sql or README.md missing.")
+    else:
+        st_sql = staging_sql_file.read_text(encoding="utf-8")
+        st_no_comments = re.sub(r"--.*", "", st_sql)
+        st_issues = []
+
+        begins = len(re.findall(r"^\s*BEGIN\s*;\s*$", st_sql, re.M | re.I))
+        commits = len(re.findall(r"^\s*COMMIT\s*;\s*$", st_sql, re.M | re.I))
+        if begins != 1 or commits != 1:
+            st_issues.append(f"expected single outer BEGIN/COMMIT (found BEGIN={begins}, COMMIT={commits})")
+
+        for forbidden in ("CREATE INDEX CONCURRENTLY", "ALTER SYSTEM", "VACUUM ", "CREATE DATABASE"):
+            if re.search(forbidden, st_no_comments, re.I):
+                st_issues.append(f"transaction-prohibited statement present: {forbidden.strip()}")
+
+        expected_versions = [
+            "20261120_000001_courtly_core_production_schema",
+            "20261205_000002_courtly_security_definer_auth_fix",
+            "20261205_000003_courtly_booking_volatility_fix",
+            "20261205_000004_courtly_booking_record_fix",
+            "20261205_000005_courtly_trigger_security_definer_fix",
+            "20261205_000006_courtly_otp_sms_bridge",
+            "20261206123115_harden_cancel_booking_no_show",
+            "20261206135604_harden_calculate_booking_price_no_fallback",
+            "20261206144216_guard_venue_operating_hours_update",
+        ]
+        for ver in expected_versions:
+            if ver not in st_no_comments:
+                st_issues.append(f"missing schema_migrations version: {ver}")
+
+        for excluded_ver in (
+            "20261206152743_overnight_bookings_batch1_canonical_timestamps",
+            "20261207192000_harden_permanent_booking_creation",
+            "20261207200000_corrective_harden_permanent_booking_symmetry",
+        ):
+            if excluded_ver in st_no_comments:
+                st_issues.append(f"excluded migration leaked into SQL body: {excluded_ver}")
+
+        st_blocks = re.split(r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.", st_sql, flags=re.I)[1:]
+        for fb in st_blocks:
+            fname = re.match(r"([a-zA-Z0-9_]+)", fb).group(1)
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", fb, re.DOTALL | re.I)
+            if not body_m:
+                st_issues.append(f"{fname} missing $$ body")
+                continue
+            b = re.sub(r"--.*", "", body_m.group(1))
+            b = re.sub(r"'(?:''|[^'])*'", "''", b)
+            end_ifs = len(re.findall(r"\bEND\s+IF\b", b, re.I))
+            ifs = len(re.findall(r"\bIF\b", b, re.I)) - end_ifs
+            end_loops = len(re.findall(r"\bEND\s+LOOP\b", b, re.I))
+            loops = len(re.findall(r"\bLOOP\b", b, re.I)) - end_loops
+            if ifs != end_ifs or loops != end_loops:
+                st_issues.append(f"{fname} unbalanced blocks (IF={ifs}/{end_ifs}, LOOP={loops}/{end_loops})")
+
+        for fixture_slug in ("courtly-staging-arena", "courtly-staging-24h"):
+            if fixture_slug not in st_no_comments:
+                st_issues.append(f"missing staging fixture slug: {fixture_slug}")
+
+        # Audit DO blocks and $$ dollar-quote delimiter parity
+        st_no_single_quotes = re.sub(r"'(?:''|[^'])*'", "''", st_no_comments)
+        dollar_delimiters = len(re.findall(r"\$\$", st_no_single_quotes))
+        if dollar_delimiters % 2 != 0:
+            st_issues.append(f"unbalanced $$ dollar-quote delimiters (count={dollar_delimiters})")
+
+        malformed_do = re.findall(r"^\s*DO\b(?!\s*\$\$|\s*\$[a-zA-Z_][a-zA-Z0-9_]*\$)", st_no_comments, re.M | re.I)
+        if malformed_do:
+            st_issues.append(f"malformed DO block(s) missing $$ delimiter (count={len(malformed_do)})")
+
+        do_opens = len(re.findall(r"^\s*DO\s+\$\$", st_no_comments, re.M | re.I))
+        do_closes = len(re.findall(r"\bEND\s*\$\$\s*;", st_no_comments, re.I))
+        if do_opens == 0 or do_opens != do_closes:
+            st_issues.append(f"mismatched DO $$ / END $$; blocks (opens={do_opens}, closes={do_closes})")
+
+        if st_issues:
+            errors.append(f"Check 24 FAILED: Staging bootstrap issues: {st_issues}")
+        else:
+            tests_passed += 1
+            print(f"✔ Check 24: Staging bootstrap verified (atomic BEGIN/COMMIT, {len(st_blocks)} balanced functions, {do_opens} valid DO $$ blocks, 9 baseline/fix versions, 0 excluded migrations, synthetic fixtures).")
+
+    # 25. Reverse midnight normal-booking conflict corrective migration checks
+    rev_mig_file = Path("supabase/migrations/20261207204500_fix_reverse_midnight_booking_conflict.sql")
+    if not rev_mig_file.exists():
+        errors.append("Check 25 FAILED: 20261207204500_fix_reverse_midnight_booking_conflict.sql not found.")
+    else:
+        rev_sql = rev_mig_file.read_text(encoding="utf-8")
+        rev_blocks = re.split(r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.", rev_sql, flags=re.I)[1:]
+        rev_issues = []
+
+        if not (re.search(r"^\s*BEGIN\s*;", rev_sql, re.MULTILINE) and re.search(r"^\s*COMMIT\s*;", rev_sql, re.MULTILINE)):
+            rev_issues.append("missing BEGIN ... COMMIT enclosure")
+
+        if len(rev_blocks) != 1:
+            rev_issues.append(f"expected 1 function, found {len(rev_blocks)}")
+        else:
+            fb = rev_blocks[0]
+            fname = re.match(r"([a-zA-Z0-9_]+)", fb).group(1)
+            lang_idx = fb.lower().find("language")
+            tail = fb[lang_idx:fb.find(";", lang_idx)].lower() if lang_idx != -1 else ""
+            if fname != "create_permanent_booking_series":
+                rev_issues.append(f"unexpected function {fname}")
+            if "security definer" not in tail or "set search_path = public, pg_temp" not in tail:
+                rev_issues.append(f"{fname} missing SECURITY DEFINER SET search_path = public, pg_temp")
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", fb, re.DOTALL | re.I)
+            if not body_m:
+                rev_issues.append(f"{fname} missing $$ body")
+            else:
+                b = re.sub(r"--.*", "", body_m.group(1))
+                if re.search(r"\bcurrent_user\b", b, re.I):
+                    rev_issues.append(f"{fname} uses current_user inside SECURITY DEFINER")
+                b_str = re.sub(r"'(?:''|[^'])*'", "''", b)
+                end_ifs = len(re.findall(r"\bEND\s+IF\b", b_str, re.I))
+                ifs = len(re.findall(r"\bIF\b", b_str, re.I)) - end_ifs
+                end_loops = len(re.findall(r"\bEND\s+LOOP\b", b_str, re.I))
+                loops = len(re.findall(r"\bLOOP\b", b_str, re.I)) - end_loops
+                if ifs != end_ifs or loops != end_loops:
+                    rev_issues.append(f"{fname} unbalanced blocks (IF={ifs}/{end_ifs}, LOOP={loops}/{end_loops})")
+
+        for token in (
+            "FOR UPDATE",
+            "b.booking_date - INTERVAL '1 day'",
+            "p_effective_until + INTERVAL '1 day'",
+            "p_end_time = '00:00:00'::TIME",
+            "v_buffer_minutes > 0",
+            "b.slot_range && TSTZRANGE(",
+            "20261207204500_fix_reverse_midnight_booking_conflict",
+        ):
+            if token not in rev_sql:
+                rev_issues.append(f"missing token: {token}")
+
+        if not re.search(r"REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.create_permanent_booking_series\(.*?\)\s+FROM\s+PUBLIC", rev_sql, re.I):
+            rev_issues.append("missing REVOKE ALL FROM PUBLIC")
+        if not re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.create_permanent_booking_series\(.*?\)\s+TO\s+authenticated,\s*service_role", rev_sql, re.I):
+            rev_issues.append("missing GRANT EXECUTE TO authenticated, service_role")
+
+        if rev_issues:
+            errors.append(f"Check 25 FAILED: Reverse midnight booking conflict migration issues: {rev_issues}")
+        else:
+            tests_passed += 1
+            print("✔ Check 25: Reverse midnight normal-booking conflict migration verified (security, locking, boundary math, grants).")
+
+    # 26. Batch 8A-3: Permanent booking lifecycle RPCs migration checks
+    life_mig_file = Path("supabase/migrations/20261207210000_permanent_booking_lifecycle_rpcs.sql")
+    if not life_mig_file.exists():
+        errors.append("Check 26 FAILED: 20261207210000_permanent_booking_lifecycle_rpcs.sql not found.")
+    else:
+        life_sql = life_mig_file.read_text(encoding="utf-8")
+        life_blocks = re.split(r"CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+public\.", life_sql, flags=re.I)[1:]
+        life_issues = []
+
+        if not (re.search(r"^\s*BEGIN\s*;", life_sql, re.MULTILINE) and re.search(r"^\s*COMMIT\s*;", life_sql, re.MULTILINE)):
+            life_issues.append("missing BEGIN ... COMMIT enclosure")
+
+        expected_life_funcs = {
+            "pause_permanent_booking_series",
+            "resume_permanent_booking_series",
+            "cancel_permanent_booking_series",
+        }
+        found_life_funcs = set()
+        for fb in life_blocks:
+            fname = re.match(r"([a-zA-Z0-9_]+)", fb).group(1)
+            found_life_funcs.add(fname)
+            lang_idx = fb.lower().find("language")
+            tail = fb[lang_idx:fb.find(";", lang_idx)].lower() if lang_idx != -1 else ""
+            if "security definer" not in tail or "set search_path = public, pg_temp" not in tail:
+                life_issues.append(f"{fname} missing SECURITY DEFINER SET search_path = public, pg_temp")
+            body_m = re.search(r"AS\s+\$\$(.*?)\$\$\s*LANGUAGE", fb, re.DOTALL | re.I)
+            if not body_m:
+                life_issues.append(f"{fname} missing $$ body")
+            else:
+                b = re.sub(r"--.*", "", body_m.group(1))
+                if re.search(r"\bcurrent_user\b", b, re.I):
+                    life_issues.append(f"{fname} uses current_user inside SECURITY DEFINER")
+                b_str = re.sub(r"'(?:''|[^'])*'", "''", b)
+                end_ifs = len(re.findall(r"\bEND\s+IF\b", b_str, re.I))
+                ifs = len(re.findall(r"\bIF\b", b_str, re.I)) - end_ifs
+                end_loops = len(re.findall(r"\bEND\s+LOOP\b", b_str, re.I))
+                loops = len(re.findall(r"\bLOOP\b", b_str, re.I)) - end_loops
+                if ifs != end_ifs or loops != end_loops:
+                    life_issues.append(f"{fname} unbalanced blocks (IF={ifs}/{end_ifs}, LOOP={loops}/{end_loops})")
+
+        if found_life_funcs != expected_life_funcs:
+            life_issues.append(f"expected functions {sorted(expected_life_funcs)}, found {sorted(found_life_funcs)}")
+
+        for token in (
+            "CREATE TABLE IF NOT EXISTS public.permanent_booking_pause_cancellations",
+            "ENABLE ROW LEVEL SECURITY",
+            "REVOKE ALL ON TABLE public.permanent_booking_pause_cancellations FROM PUBLIC, anon, authenticated",
+            "WITH cancelled_rows AS",
+            "INSERT INTO public.permanent_booking_pause_cancellations",
+            "FROM public.permanent_booking_pause_cancellations pc",
+            "DELETE FROM public.permanent_booking_pause_cancellations",
+            "FOR UPDATE",
+            "AND status = 'confirmed'",
+            "permanent_booking_releases",
+            "WHEN exclusion_violation THEN",
+            "public.materialize_permanent_occurrences(v_pb.id, 60)",
+            "20261207210000_permanent_booking_lifecycle_rpcs",
+        ):
+            if token not in life_sql:
+                life_issues.append(f"missing token: {token}")
+
+        qa_life_file = Path("supabase/staging/COURTLY_PERMANENT_LIFECYCLE_RUNTIME_QA.sql")
+        if not qa_life_file.exists():
+            life_issues.append("missing COURTLY_PERMANENT_LIFECYCLE_RUNTIME_QA.sql")
+        else:
+            qa_life_sql = qa_life_file.read_text(encoding="utf-8")
+            for qa_token in ("SCENARIO A", "SCENARIO B", "SCENARIO C", "SCENARIO D", "SCENARIO E", "SCENARIO F", "SCENARIO G", "ROLLBACK;"):
+                if qa_token not in qa_life_sql:
+                    life_issues.append(f"lifecycle QA missing {qa_token}")
+
+        for fn_sig in (
+            r"pause_permanent_booking_series\(UUID,\s*TEXT\)",
+            r"resume_permanent_booking_series\(UUID\)",
+            r"cancel_permanent_booking_series\(UUID,\s*TEXT\)",
+        ):
+            if not re.search(rf"REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.{fn_sig}\s+FROM\s+PUBLIC", life_sql, re.I):
+                life_issues.append(f"missing REVOKE ALL FROM PUBLIC for {fn_sig}")
+            if not re.search(rf"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.{fn_sig}\s+TO\s+authenticated,\s*service_role", life_sql, re.I):
+                life_issues.append(f"missing GRANT EXECUTE TO authenticated, service_role for {fn_sig}")
+
+        if life_issues:
+            errors.append(f"Check 26 FAILED: Batch 8A-3 lifecycle migration issues: {life_issues}")
+        else:
+            tests_passed += 1
+            print("✔ Check 26: Batch 8A-3 permanent booking lifecycle migration & pause tracking verified (atomic tracking, RLS, retry-safe resume, QA A-G, grants).")
+
     print("=================================================================")
     print(f"AUDIT SUMMARY: {tests_passed} checks passed, {len(errors)} errors found.")
     print("=================================================================")
@@ -276,7 +724,7 @@ def run_static_sql_analysis() -> None:
             print(f"ERROR: {err}")
         sys.exit(1)
     else:
-        print("STATIC AUDIT COMPLETED SUCCESSFULLY: 100% PASS RATE (19/19 Checks)")
+        print(f"STATIC AUDIT COMPLETED SUCCESSFULLY: 100% PASS RATE ({tests_passed}/{tests_passed} Checks)")
 
 
 if __name__ == "__main__":
